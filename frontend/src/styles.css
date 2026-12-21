@@ -637,3 +637,12 @@ kbd {
   color: var(--label-2); max-height: 120px; overflow: auto; font-family: var(--font);
 }
 .update-banner .btn.plain { color: inherit; }
+
+/* ---------- v3：模型卡片图标 ---------- */
+.model-role-title { display: flex; align-items: center; gap: 6px; }
+.model-icon { width: 18px; height: 18px; flex: none; object-fit: contain; display: block; }
+.model-icon-glyph {
+  display: inline-grid; place-items: center; border-radius: 5px;
+  background: var(--info-bg); color: var(--info-text);
+  font-size: 10px; line-height: 1; font-weight: 700;
+}

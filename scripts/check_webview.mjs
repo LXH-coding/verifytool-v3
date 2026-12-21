@@ -153,6 +153,9 @@ async function main() {
     }
     console.log("model card DOM ok:", domModelOk, "| expects:", expectText);
 
+    const qwenIconOk = await cdp.eval("(() => { const imgs = Array.from(document.querySelectorAll('img.model-icon')); return imgs.length > 0 && imgs.some((i) => i.complete && i.naturalWidth > 0); })()");
+    console.log("qwen icon rendered:", qwenIconOk);
+
     // 打开设置，确认双模型输入与「软件更新」区渲染
     await cdp.eval(`(() => { const b = Array.from(document.querySelectorAll('button')).find(x => x.textContent.trim() === '设置'); if (b) b.click(); })()`);
     await sleep(600);
@@ -176,7 +179,7 @@ async function main() {
       fixtureOk &&
       model?.has_api_key === true && Boolean(model?.mineru_model) && Boolean(model?.agent_model) &&
       connM?.state === EXPECT_MODEL && connA?.state === EXPECT_MODEL &&
-      domModelOk && settingsOk && upd?.current_version === info?.version;
+      domModelOk && qwenIconOk && settingsOk && upd?.current_version === info?.version;
     console.log(ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
   } finally {

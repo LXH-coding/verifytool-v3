@@ -19,6 +19,7 @@ import SettingsSheet from "./components/SettingsSheet";
 import UpdateBanner from "./components/UpdateBanner";
 import { Button, Icon, Spinner } from "./components/ui";
 import { useModelStatus } from "./hooks/useModelStatus";
+import qwenIcon from "./assets/qwen-color.svg";
 
 const emptyMeta = (): MapSlotMeta[][] =>
   FIELD_KEYS.map(() => [
@@ -812,10 +813,11 @@ function connLabel(state: string | undefined, checking: boolean, has: boolean): 
 }
 
 function ModelRow({
-  role, hint, conn, checking, modelName, onRefresh, disabled,
+  role, hint, iconSrc, conn, checking, modelName, onRefresh, disabled,
 }: {
   role: string;
   hint: string;
+  iconSrc?: string;
   conn: ModelConnection | null;
   checking: boolean;
   modelName?: string;
@@ -831,7 +833,12 @@ function ModelRow({
     <div className="model-row">
       <div className="model-row-head">
         <div className="model-role">
-          <b>{role}</b>
+          <span className="model-role-title">
+            {iconSrc
+              ? <img className="model-icon" src={iconSrc} alt="" aria-hidden="true" />
+              : <span className="model-icon model-icon-glyph" aria-hidden="true">{role.slice(0, 1)}</span>}
+            <b>{role}</b>
+          </span>
           <span>{hint}</span>
         </div>
         <button
@@ -901,6 +908,7 @@ function ModelCard({
       <ModelRow
         role="Qwen"
         hint="助手 · 表格结构化/复核"
+        iconSrc={qwenIcon}
         conn={agent}
         checking={checkingTarget === "agent" || (checking && checkingTarget === "all")}
         modelName={model?.agent_model || model?.model}
