@@ -100,7 +100,7 @@ export async function checkModelConnection(target: ModelTarget = "agent"): Promi
 }
 
 export async function appInfo(): Promise<{ name: string; version: string }> {
-  if (!isTauri) return { name: "通用核对工具", version: "3.0.1" };
+  if (!isTauri) return { name: "通用核对工具", version: "3.0.2" };
   return invoke<{ name: string; version: string }>("app_info");
 }
 
@@ -137,7 +137,7 @@ function mockUpdateSnapshot(): UpdateSnapshot {
     download_path: null,
     progress: null,
     last_checked: 0,
-    current_version: "3.0.1",
+    current_version: "3.0.2",
     pending_on_exit: false,
     can_install: false,
   };

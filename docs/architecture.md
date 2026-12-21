@@ -1,6 +1,6 @@
 # v3 架构与关键决策
 
-> 适用 v3.0.1：恢复 v2 本地 OCR（RapidOCR PP-OCRv6 + OpenCV 版面几何）为主解析路径，Qwen 复核/兜底。
+> 适用 v3.0.2：恢复 v2 本地 OCR（RapidOCR PP-OCRv6 + OpenCV 版面几何）为主解析路径，Qwen 复核/兜底。
 
 ## 1. 总览
 

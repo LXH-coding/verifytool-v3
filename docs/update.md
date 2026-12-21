@@ -81,12 +81,12 @@ gh secret set UPDATE_DEFAULTS_JSON --repo LXH-coding/verifytool-v3 < src-tauri/r
 
 ### 3.1 本地发布（推荐流程）
 
-1. 修改版本号（保持一致，当前版本 3.0.1）：`src-tauri/tauri.conf.json`（version + 窗口标题）、`src-tauri/Cargo.toml`（及 `Cargo.lock` 的 `verifytool` 包）、`package.json`、`package-lock.json`、`frontend/package.json`、`frontend/package-lock.json`、`core/pyproject.toml`、`core/src/verifytool/__init__.py`、`core/src/verifytool/rpc/server.py` 的 `VERSION`、`core/tests/test_rpc_protocol.py`（ping 版本断言 `3.0.1`）、前端 mock 常量（`api.ts`/`App.tsx`）、`scripts/check_webview.mjs`（`pong.version`/`info.version` 断言 `3.0.1`）；
+1. 修改版本号（保持一致，当前版本 3.0.2）：`src-tauri/tauri.conf.json`（version + 窗口标题）、`src-tauri/Cargo.toml`（及 `Cargo.lock` 的 `verifytool` 包）、`package.json`、`package-lock.json`、`frontend/package.json`、`frontend/package-lock.json`、`core/pyproject.toml`、`core/src/verifytool/__init__.py`、`core/src/verifytool/rpc/server.py` 的 `VERSION`、`core/tests/test_rpc_protocol.py`（ping 版本断言 `3.0.2`）、前端 mock 常量（`api.ts`/`App.tsx`）、`scripts/check_webview.mjs`（`pong.version`/`info.version` 断言 `3.0.2`）；
 2. 提交并推送；
 3. 构建 + 签名：
 
 ```bash
-python scripts/build_release.py --notes "v3.0.1 更新说明..."   # 产物在 release/v3.0.1/
+python scripts/build_release.py --notes "v3.0.2 更新说明..."   # 产物在 release/v3.0.2/
 ```
 
    - 依次执行：`scripts/build_sidecar.py`（PyInstaller onedir）→ 前端 `tsc -b && vite build` → `tauri build`（仅 `nsis`，`installMode=currentUser`）→ 复制 `*-setup.exe` 到 `release/v<version>/` → 生成 `SHA256SUMS` → 生成并自检 `latest.json`；
@@ -94,10 +94,10 @@ python scripts/build_release.py --notes "v3.0.1 更新说明..."   # 产物在 r
 4. 发布到私有 GitHub Releases：
 
 ```bash
-python scripts/publish_release.py --version 3.0.1 --repo LXH-coding/verifytool-v3
+python scripts/publish_release.py --version 3.0.2 --repo LXH-coding/verifytool-v3
 ```
 
-   - 首次创建 tag `v3.0.1` 的 Release 并标记 latest；已存在则 `--clobber` 覆盖资产并更新说明。
+   - 首次创建 tag `v3.0.2` 的 Release 并标记 latest；已存在则 `--clobber` 覆盖资产并更新说明。
 
 ### 3.2 GitHub Actions（仅手动兜底）
 
@@ -110,11 +110,11 @@ python scripts/publish_release.py --version 3.0.1 --repo LXH-coding/verifytool-v
 
 ```json
 {
-  "version": "3.0.1",
+  "version": "3.0.2",
   "notes": "更新说明",
   "published_at": "2026-12-21T10:00:00Z",
-  "url": "https://github.com/<owner>/<repo>/releases/download/v3.0.1/<urlencoded-filename>",
-  "html_url": "https://github.com/<owner>/<repo>/releases/tag/v3.0.1",
+  "url": "https://github.com/<owner>/<repo>/releases/download/v3.0.2/<urlencoded-filename>",
+  "html_url": "https://github.com/<owner>/<repo>/releases/tag/v3.0.2",
   "assets": {
     "<filename>": {
       "url": "...", "github": "...", "size": 123456789, "sha256": "<64hex>"
@@ -122,7 +122,7 @@ python scripts/publish_release.py --version 3.0.1 --repo LXH-coding/verifytool-v
   },
   "signed": {
     "sums": "<sha256>  <filename>\n",
-    "sig": "<base64 ed25519 over 'app release 3.0.1\\n' + sums>"
+    "sig": "<base64 ed25519 over 'app release 3.0.2\\n' + sums>"
   }
 }
 ```
@@ -148,7 +148,7 @@ python scripts/publish_release.py --version 3.0.1 --repo LXH-coding/verifytool-v
 1. 任选端口启动静态文件服务（或直接 `file://` 不支持，请用 HTTP）：
 
 ```bash
-cd release/v3.0.1 && python -m http.server 8765
+cd release/v3.0.2 && python -m http.server 8765
 ```
 
 2. 启动被测程序（开发态或已安装版）时设置环境变量，覆盖内置更新源：
@@ -168,7 +168,7 @@ VERIFYTOOL_UPDATE_FEED=http://127.0.0.1:8765/latest.json "<安装目录>/通用�
 | 改动 `latest.json` 的 `notes` / `version` / `assets` 但不重签 | 验签失败，拒绝更新 |
 | 替换安装包为同版本不同内容（不改 `signed.sums`） | 下载后 SHA-256 不一致，删除并拒绝 |
 | 把 Feed 版本改成低于当前版本（如 3.0.0 的客户端配 2.9.9 Feed） | 「已是最新版本」，不提示更新 |
-| 把 Feed 版本改成 3.0.1 但资产文件名不在签名清单 | 拒绝更新（签名清单未覆盖安装包） |
+| 把 Feed 版本改成 3.0.2 但资产文件名不在签名清单 | 拒绝更新（签名清单未覆盖安装包） |
 | 静默安装包损坏 / 缺失 exe | 更新助手回滚 `.old` 并重启旧版本 |
 
 ## 6. 环境变量（调试/测试）

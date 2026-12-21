@@ -1,8 +1,8 @@
 """发布 v3 到 GitHub 私有仓库 Releases（使用本机 gh CLI 登录态，不读取/打印内置只读 Token）。
 
 用法：
-    python scripts/publish_release.py --version 3.0.1 [--repo LXH-coding/verifytool-v3]
-                                      [--release-dir release/v3.0.1] [--notes-file notes.md] [--draft]
+    python scripts/publish_release.py --version 3.0.2 [--repo LXH-coding/verifytool-v3]
+                                      [--release-dir release/v3.0.2] [--notes-file notes.md] [--draft]
 
 上传文件：release_dir 下的 `*-setup.exe`、`latest.json`、`SHA256SUMS`。
 """

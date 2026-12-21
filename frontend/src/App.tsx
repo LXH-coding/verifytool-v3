@@ -67,7 +67,7 @@ export default function App() {
     update: { auto_check: true, mode: "confirm" }, last_update_check: 0,
   });
   const [model, setModel] = useState<ModelConfig | null>(null);
-  const [info, setInfo] = useState({ name: "通用核对工具", version: "3.0.1" });
+  const [info, setInfo] = useState({ name: "通用核对工具", version: "3.0.2" });
   const [update, setUpdate] = useState<UpdateSnapshot | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [toast, setToast] = useState<string | null>(null);

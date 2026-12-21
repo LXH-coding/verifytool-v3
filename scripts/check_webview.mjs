@@ -1,6 +1,6 @@
 // 通过 WebView2 远程调试 (CDP) 验证 v3 Tauri 应用（安装版/开发构建均可）：
 //   - 页面渲染、单 Qwen 模型状态卡（无 MinerU）
-//   - 真实 Tauri invoke：app_info / rpc ping（3.0.1）/ inspect / infer_mapping / compare
+//   - 真实 Tauri invoke：app_info / rpc ping（3.0.2）/ inspect / infer_mapping / compare
 //   - get_model_config（掩码，仅 Qwen）/ check_model_connection（target=agent）
 //   - 设置面板「软件更新」区、Qwen 模型名与「始终用 Qwen 交叉校验（安全模式）」开关（不含 MinerU）
 //   - 页面截图保存
@@ -173,8 +173,8 @@ async function main() {
       cmp?.summary?.ok === 32 && cmp?.summary?.total === 32 &&
       cmp?.summary?.unmatched === 0 && cmp?.summary?.file2_only === 0
     );
-    const ok = renderOk && pong?.pong === true && pong?.version === "3.0.1" &&
-      String(info?.version || "") === "3.0.1" &&
+    const ok = renderOk && pong?.pong === true && pong?.version === "3.0.2" &&
+      String(info?.version || "") === "3.0.2" &&
       fixtureOk &&
       model?.has_api_key === true && Boolean(model?.agent_model) && !("mineru_model" in (model || {})) &&
       connA?.state === EXPECT_MODEL && connA?.target === "agent" &&

@@ -46,9 +46,9 @@ def main():
 
     try:
         r = call("1", "ping")
-        check("ping 返回 pong 且版本 3.0.1",
+        check("ping 返回 pong 且版本 3.0.2",
               r.get("ok") and r["result"].get("pong") is True
-              and r["result"].get("version") == "3.0.1", str(r.get("result")))
+              and r["result"].get("version") == "3.0.2", str(r.get("result")))
 
         r = call("2", "model_info")
         mi = r.get("result") or {}

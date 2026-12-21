@@ -2,7 +2,7 @@
 
 以「文件2（基准侧）」核对「文件1（明细表）」，逐字段比对 **姓名 / 账号 / 金额**，标出差异并导出 Excel 报告。
 
-v3.0.1 恢复 v2 的**本地 OCR 主解析**（RapidOCR PP-OCRv6 + OpenCV 版面几何），快速、离线、逐格置信度；
+v3.0.2 恢复 v2 的**本地 OCR 主解析**（RapidOCR PP-OCRv6 + OpenCV 版面几何），快速、离线、逐格置信度；
 内网 **Qwen3.8-27B** 作为**复核 / 兜底**（低置信字段、无表格线/无表头/串列风险、本地 OCR 失败时按段结构化重读并交叉校验；自动映射歧义与差异解释继续由 Qwen 处理），并保留 **带 ed25519 签名的自动更新**：
 `规则/文本层 → 本地 OCR（逐格置信度）+ Qwen（按段结构化复核/兜底）交叉校验 → 确定性校验 → 待确认队列`。
 
@@ -12,7 +12,7 @@ v3.0.1 恢复 v2 的**本地 OCR 主解析**（RapidOCR PP-OCRv6 + OpenCV 版面
 
 - **Apple 风格浅色界面**：分组卡片、分段控件、原生开关、sheet 设置面板、明细 inspector；配色经 WCAG 对比度脚本验证（38/38 组 ≥ 4.5:1）
 - 两侧支持：表格（`.xlsx/.xlsm/.xls/.csv`）、PDF（文本层/扫描件）、图片（`.png/.jpg/.bmp/.tif`）；同侧可多选多份自动合并
-- **文档解析流水线（v3.0.1）**：
+- **文档解析流水线（v3.0.2）**：
   - Excel/CSV：规则抽取（`source=rule`）；
   - 文本层 PDF：pdfplumber 确定性解析（`source=text`）；
   - 图片/扫描件 PDF：RapidOCR PP-OCRv6 + OpenCV 版面几何（`ocr/`）逐格识别并给出逐格置信度（`source=ocr`）；
@@ -120,8 +120,8 @@ npm run tauri:dev
 # 仅用户级 NSIS 安装包（安装到 %LOCALAPPDATA%\通用核对工具，无需管理员）
 D:\python.exe -X utf8 scripts\build_sidecar.py        # PyInstaller onedir（含本地 OCR 模型与依赖，约 300MB）
 D:\python.exe -X utf8 scripts\build_release.py --notes "更新说明"
-#   → sidecar + 前端 + tauri build(nsis) + SHA256SUMS + ed25519 签名 latest.json，产物在 release/v3.0.1/
-D:\python.exe -X utf8 scripts\publish_release.py --version 3.0.1   # gh 发布到私有仓库 LXH-coding/verifytool-v3
+#   → sidecar + 前端 + tauri build(nsis) + SHA256SUMS + ed25519 签名 latest.json，产物在 release/v3.0.2/
+D:\python.exe -X utf8 scripts\publish_release.py --version 3.0.2   # gh 发布到私有仓库 LXH-coding/verifytool-v3
 D:\python.exe -X utf8 scripts\verify_package.py                   # 校验发布产物/静默安装/签名/OCR 依赖与 sidecar 冒烟
 node scripts\check_webview.mjs                                    # 真机 WebView2 CDP 验证
 ```

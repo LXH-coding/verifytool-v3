@@ -30,7 +30,7 @@ from ..models import CompareResult
 from ..registry import EXTRACTORS
 from .. import service
 
-VERSION = "3.0.1"
+VERSION = "3.0.2"
 
 
 def _error_obj(e: Exception) -> dict:

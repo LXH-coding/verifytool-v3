@@ -32,7 +32,7 @@ npm run tauri:dev
 
 :: 发布（sidecar → 前端 → NSIS → 签名 latest.json）
 D:\python.exe -X utf8 scripts\build_release.py --notes "更新说明"
-D:\python.exe -X utf8 scripts\publish_release.py --version 3.0.1
+D:\python.exe -X utf8 scripts\publish_release.py --version 3.0.2
 D:\python.exe -X utf8 scripts\verify_package.py
 ```
 
@@ -94,14 +94,14 @@ D:\python.exe -X utf8 scripts\verify_package.py
 | 命令 | 覆盖 | 耗时 |
 |---|---|---|
 | `core\tests\test_core_contracts.py` | 核心契约：数据契约与旧来源值→`ocr` 兼容、校验、低置信 pending、长图切段、模型拒收、注册表/配置、存储、表格端到端、Qwen 复核触发/交叉校验字段语义、整文件 Qwen 兜底 0.60、页编号统一、inspect 失败兜底、文件1 主体、自动映射、缓存、表格解析 JSON/HTML/MD、单 Qwen HTTP 网关/SSE、假网关流水线/缓存/双失败报错 | 秒级 |
-| `core\tests\test_rpc_protocol.py` | sidecar 协议（ping 3.0.1 / 单 Qwen model_info / headers / inspect / infer_mapping / extract / compare / 错误 / shutdown） | 秒级 |
+| `core\tests\test_rpc_protocol.py` | sidecar 协议（ping 3.0.2 / 单 Qwen model_info / headers / inspect / infer_mapping / extract / compare / 错误 / shutdown） | 秒级 |
 | `cd src-tauri && cargo test --lib` | 4 项：版本比较、SHA256SUMS 解析、验签往返与篡改拒绝、Feed 解析（篡改哈希/缺签名/清单未覆盖安装包拒绝） | 编译后秒级 |
 | 真实课酬 PDF × xlsx（`use_ai=False`） | 32/32 一致、合计 36290 双向对平（本地 OCR 离线主解析，2 页扫描件冷启动约 55s；默认配置不触发 Qwen；缓存后秒级） | 慢（离线） |
 | `scripts\check_model.py` | 内网 Qwen 端点连通性探测（需 Aone） | 快 |
 | `node scripts/check_contrast.mjs` | 38 组文字配色对比度全部 ≥4.5:1 | 秒级 |
 | `node scripts/check_webview.mjs` | 已安装 exe 真机 CDP：单 Qwen 状态卡、文件区、inspect、自动映射、compare、更新 UI、设置面板（安全模式开关） | ~15s+ |
 | `scripts\check_sidecar_exe.py` | 冻结 sidecar 对真实扫描 PDF 调 `headers`（本地 OCR 真实冒烟，离线） | ~1min |
-| `scripts\verify_package.py` | 发布产物（latest.json 验签/哈希）、NSIS 静默安装目录结构、冻结 sidecar 含 OCR 依赖与 PP-OCRv6 模型、冒烟（ping 3.0.1 / model_info 仅 Qwen） | ~1min |
+| `scripts\verify_package.py` | 发布产物（latest.json 验签/哈希）、NSIS 静默安装目录结构、冻结 sidecar 含 OCR 依赖与 PP-OCRv6 模型、冒烟（ping 3.0.2 / model_info 仅 Qwen） | ~1min |
 
 ## 5. 模型与更新内置配置
 

@@ -1,7 +1,7 @@
 """v3 发布产物与 NSIS 安装校验（含本地 OCR 依赖与冻结 sidecar 冒烟）。
 
 用法：
-    python scripts/verify_package.py [--release-dir release/v3.0.1] [--no-install]
+    python scripts/verify_package.py [--release-dir release/v3.0.2] [--no-install]
 
 校验项：
 1. 发布目录含 `*-setup.exe`、`SHA256SUMS`、`latest.json`；
@@ -9,10 +9,11 @@
 3. 安装包 SHA-256 == 签名清单 == latest.json assets.sha256；安装包大小合理（> 80MB，含本地 OCR 依赖）；
 4. 可选：NSIS 静默安装到临时目录（`/S /D=...`，用户级无需管理员），校验目录结构
    （exe / sidecar/verifytool-sidecar.exe / resources/model_defaults.json /
-   resources/update_defaults.json），并确认冻结 sidecar 包含本地 OCR 依赖
+   resources/update_defaults.json），校验 exe CompanyName 与卸载注册表 Publisher=刘旭辉，
+   并确认冻结 sidecar 包含本地 OCR 依赖
    （rapidocr/onnxruntime/cv2/numpy）与 rapidocr 模型文件（PP-OCRv6_det_small.onnx /
    PP-OCRv6_rec_small.onnx / ch_ppocr_mobile_v2.0_cls_mobile.onnx）；
-5. 运行冻结 sidecar：ping 返回 tauri.conf.json 版本（3.0.1）、model_info 仅 Qwen 配置且不含明文 Key；
+5. 运行冻结 sidecar：ping 返回 tauri.conf.json 版本（3.0.2）、model_info 仅 Qwen 配置且不含明文 Key；
 6. 运行静默卸载并清理临时目录。
 """
 from __future__ import annotations
@@ -145,6 +146,27 @@ def verify_install(installer: str) -> None:
     exe_candidates = [p for p in glob.glob(os.path.join(install_dir, "*.exe"))
                       if "uninstall" not in os.path.basename(p).lower()]
     check("安装目录存在主程序 exe", bool(exe_candidates), str([os.path.basename(p) for p in exe_candidates]))
+    if exe_candidates:
+        ps_cmd = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+                  f"(Get-Item -LiteralPath '{exe_candidates[0]}').VersionInfo.CompanyName")
+        ps = subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd],
+                            capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", timeout=30)
+        company = ps.stdout.strip()
+        check("主程序 CompanyName 发布者为刘旭辉", company == "刘旭辉", company or ps.stderr.strip()[:80])
+    pub = ""
+    try:
+        import winreg
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(hive, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\通用核对工具") as k:
+                    pub, _ = winreg.QueryValueEx(k, "Publisher")
+                    break
+            except OSError:
+                continue
+    except Exception as e:
+        pub = f"err:{e}"
+    check("卸载注册表 Publisher 为刘旭辉", pub == "刘旭辉", str(pub))
     sidecar = os.path.join(install_dir, "sidecar", "verifytool-sidecar.exe")
     check("sidecar 目录存在", os.path.isfile(sidecar))
     check("resources/model_defaults.json 已打包", os.path.isfile(os.path.join(install_dir, "resources", "model_defaults.json")))
