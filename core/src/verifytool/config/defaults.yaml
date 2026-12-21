@@ -1,0 +1,160 @@
+# 通用核对工具 v3 — 配置驱动的归一化 / 字段识别 / 校验 / 对齐规则
+# 所有业务字段规则在这里配置，不在 Python 代码里写死。
+# 文档解析：规则/文本层 → MinerU（OCR 文本）→ Qwen（结构化表头/行）双通道交叉校验。
+version: 2
+
+fields:
+  name:
+    label: 姓名
+    aliases:
+      - 授课师资
+      - 师资
+      - 姓名
+      - 户名
+      - 收款户名
+      - 收款人
+      - 收款方名称
+      - 客户名称
+      - 老师
+    exclude: [签字, 签名, 签收, 备注, 说明, 身份证, 银行, 支行, 开户行, 行名]
+  account:
+    label: 账号
+    aliases:
+      - 银行卡账号
+      - 银行卡号
+      - 银行账号
+      - 收款账号
+      - 银行账户
+      - 收款账户
+      - 账号
+      - 帐号
+      - 卡号
+      - 银行卡
+    exclude: [签字, 签名, 签收, 备注, 说明, 身份证, 联行, 类别, 开户]
+  amount:
+    label: 金额
+    aliases:
+      - 税后金额
+      - 付款金额
+      - 工资金额
+      - 发放金额
+      - 实发工资
+      - 实发金额
+      - 应发工资
+      - 税前金额
+      - 金额
+      - 工资
+      - 薪资
+      - 薪金
+      - 报酬
+      - 课酬
+      - 劳务费
+      - 补贴
+      - 合计
+      - 小计
+      - 总计
+    exclude: [签字, 签名, 签收, 备注, 说明, 身份证, 联行, 类别, 开户]
+  seq:
+    label: 序号
+    aliases: [序号]
+    strong_only: true      # 序号只认包含/相等，不走模糊（否则「账号」ratio 0.5 会误映射到序号）
+
+# 列名精确等于这些词时，金额列「汇总口径优先」（多期合计 vs 单期）
+aggregate_amount_keywords: [合计, 小计, 总计]
+
+# 非人员行标签（合并单元格跨列时汇总标签可能落到姓名列）
+non_person_labels: [小计, 合计, 总计, 累计, 本页合计, 本页小计, 总合计, 总计金额]
+
+# 记录必须满足：name 或 account 至少有一个算一条记录；
+# account 至少含 4 位连续数字才算「像账号」
+record_min_account_digits: 4
+
+validation:
+  amount:
+    # 金额必须可解析为 Decimal；范围可配置（默认不限制上限，只挡负值以外的明显异常）
+    min: -100000000
+    max: 100000000
+  account:
+    min_len: 14
+    max_len: 22
+    min_consecutive_digits: 4
+  id_card:
+    length: 18
+  date:
+    formats: ["%Y-%m-%d", "%Y/%m/%d", "%Y.%m.%d", "%Y年%m月%d日", "%Y%m%d"]
+
+thresholds:
+  confidence_low: 0.80        # 低于此置信度的字段不直接判「差异」，进入「待确认」
+  ocr_header_fuzzy: 0.45
+  ocr_header_strong: 0.90
+  ocr_fullpage_max_side: 2200
+  ocr_image_max_side: 6000
+  ocr_image_assume_dpi: 300
+
+alignment:
+  # 记录对齐键（可配置多个字段的复合键，如 [account] / [account, name]）；
+  # 为空时按行号对齐，并在结果里明确提示风险（行序变化会误配）。
+  record_key: []
+
+inference:
+  # 自动推断字段映射（本地确定性内容匹配）：采样条数、配对阈值、自动采纳置信度
+  sample_rows: 200
+  min_pair_score: 0.55
+  auto_confidence: 0.55
+  name_min_len: 2
+  name_max_len: 6
+  # 姓名列常见误纳值（机构名/汇总标签）
+  name_exclude_values: [银行, 支行, 分行, 公司, 有限, 学校, 大学, 学院, 中心, 委员会, 医院, 合计, 小计, 总计, 备注]
+  amount_max_digits: 12
+  # 同值交集分权重
+  overlap_weight_name: 0.9
+  overlap_weight_account: 0.9
+  overlap_weight_amount: 0.35
+
+limits:
+  long_image:
+    # 超过高度阈值或宽高比阈值的长图必须切分后再处理（禁止整图送模型）
+    max_height: 4500
+    max_aspect_ratio: 2.2
+    overlap: 96
+    segment_max_side: 2000
+  model_image_max_side: 1600
+  # 模型侧单图上限（MinerU 官方要求单图 <3500×3500、<10MiB）
+  model_segment_max_bytes: 9437184
+
+document:
+  render_dpi: 300
+  image_max_side: 6000
+  segment_max_side: 2400      # 每段最长边（同时满足 MinerU <3500 与 Qwen 清晰度）
+  segment_max_height: 420     # 每段显示高度目标（密集表格按行带切段，避免小字误读/超时）
+  concurrency: 4
+  agent_max_tokens: 8192
+
+mineru:
+  # MinerU2.5-Pro-1.2B（OpenAI 兼容 /v1/chat/completions；模型/密钥从 model_defaults.json 读取）
+  enabled: true
+  # 官方默认任务提示（带前导换行）；实测该内网部署只输出纯文本行，不返回 Markdown/HTML
+  prompt: "\nTable Recognition:"
+  system_prompt: "You are a helpful assistant."
+  temperature: 0.0
+  presence_penalty: 1.0
+  frequency_penalty: 0.005
+  max_tokens: 2048
+  timeout_seconds: 280
+  max_retries: 1
+  # 与 Qwen 结构化结果做确定性交叉校验（未命中/冲突降级待确认）
+  crosscheck: true
+
+model:
+  # 连接配置（base_url/model/api_key）来自 model_defaults.json（gitignore，随安装包内置）
+  enabled: true
+  auto_fallback: true
+  timeout_seconds: 150
+  max_retries: 1
+  max_tokens: 4096
+  # 只对低于置信度阈值的字段/记录调用模型兜底
+  fallback_confidence: 0.80
+  # 置信度分级（确定性推导，不直接信任模型自报）
+  confidence_confirmed: 0.90
+  confidence_warn: 0.60
+  confidence_invalid: 0.40

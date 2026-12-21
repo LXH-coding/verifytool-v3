@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "verifytool"
+version = "3.0.0"
+description = "通用核对工具 v3 精简核心：解析 / 抽取 / 校验 / 对齐 / 比对 / 导出"
+requires-python = ">=3.11"
+dependencies = [
+    "openpyxl>=3.1",
+    "xlrd>=2.0",
+    "pdfplumber>=0.11",
+    "PyMuPDF>=1.24",
+    "Pillow>=10",
+    "PyYAML>=6",
+]
+
+[project.scripts]
+verifytool = "verifytool.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+verifytool = ["config/*.yaml"]

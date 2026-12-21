@@ -1,0 +1,67 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Python deps
+        run: python -m pip install -r core/requirements.txt
+
+      - name: Install Node deps
+        run: |
+          npm ci
+          npm --prefix frontend ci
+
+      - name: Write embedded secrets (gitignored)
+        shell: pwsh
+        env:
+          MODEL_DEFAULTS_JSON: ${{ secrets.MODEL_DEFAULTS_JSON }}
+          UPDATE_DEFAULTS_JSON: ${{ secrets.UPDATE_DEFAULTS_JSON }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if (-not $env:MODEL_DEFAULTS_JSON -or -not $env:UPDATE_DEFAULTS_JSON -or -not $env:UPDATE_SIGNING_KEY) {
+            Write-Error "缺少仓库 Secrets：MODEL_DEFAULTS_JSON / UPDATE_DEFAULTS_JSON / UPDATE_SIGNING_KEY"
+            exit 1
+          }
+          New-Item -ItemType Directory -Force -Path src-tauri/resources | Out-Null
+          [IO.File]::WriteAllText("$PWD/src-tauri/resources/model_defaults.json", $env:MODEL_DEFAULTS_JSON)
+          [IO.File]::WriteAllText("$PWD/src-tauri/resources/update_defaults.json", $env:UPDATE_DEFAULTS_JSON)
+          New-Item -ItemType Directory -Force -Path .secrets | Out-Null
+          [IO.File]::WriteAllText("$PWD/.secrets/update_ed25519_private.pem", $env:UPDATE_SIGNING_KEY)
+
+      - name: Core tests
+        run: |
+          python core/tests/test_core_contracts.py
+          python core/tests/test_rpc_protocol.py
+
+      - name: Build signed release
+        run: python scripts/build_release.py --notes "自动构建发布 ${{ github.ref_name }}"
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          python scripts/publish_release.py --version "$VERSION" --repo "${{ github.repository }}"

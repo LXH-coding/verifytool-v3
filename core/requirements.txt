@@ -1,0 +1,10 @@
+# 通用核对工具 v3 — Python 核心依赖（精简白名单）
+# 不引入 pandas / camelot / python-docx / PySide6（体积与依赖控制）
+openpyxl==3.1.5
+xlrd==2.0.1
+pdfplumber==0.11.10
+PyMuPDF==1.28.2
+Pillow==12.3.0
+PyYAML==6.0.3
+# 仅打包时使用
+pyinstaller==6.22.2

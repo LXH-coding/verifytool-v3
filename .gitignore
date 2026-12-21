@@ -1,0 +1,58 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Node / frontend
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/
+
+# 构建产物 / 运行产物
+dist/
+build/
+*.bak/
+results/
+release/
+logs/
+*.log
+
+# 本地配置与内置模型默认配置（含密钥，绝不入库；构建时打入安装包）
+model_defaults.json
+**/model_defaults.json
+update_defaults.json
+**/update_defaults.json
+config.local.json
+.env
+# 发布签名私钥（公钥入源码，私钥绝不入库）
+.secrets/
+
+# 真实业务数据（含真实姓名/银行账号，不入库、不外发）
+*.pdf
+*.xlsx
+*.xlsm
+*.xls
+*.csv
+*.tsv
+*.png
+*.jpg
+*.jpeg
+*.bmp
+*.tif
+*.tiff
+*.docx
+*.doc
+# 允许必要的资源文件
+!**/assets/**/*.png
+!**/assets/**/*.ico
+!**/icons/**/*.png
+!**/icons/**/*.ico
+!src-tauri/icons/*.png
+!src-tauri/icons/*.ico
