@@ -1,6 +1,6 @@
 # 通用核对工具 v3 — 配置驱动的归一化 / 字段识别 / 校验 / 对齐规则
 # 所有业务字段规则在这里配置，不在 Python 代码里写死。
-# 文档解析：规则/文本层 → 本地 OCR（RapidOCR）主解析 → Qwen（结构化复核/兜底）交叉校验。
+# 文档解析：规则/文本层 → 本地 OCR（RapidOCR）主解析 → 本地确定性校验与质量守卫。
 version: 3
 
 fields:
@@ -85,6 +85,7 @@ validation:
 
 thresholds:
   confidence_low: 0.80        # 低于此置信度的字段不直接判「差异」，进入「待确认」
+  confidence_warn: 0.60       # 风险页 / 歧义字段降级后的置信度
   ocr_header_fuzzy: 0.45
   ocr_header_strong: 0.90
   ocr_fullpage_max_side: 2200
@@ -113,41 +114,8 @@ inference:
 
 limits:
   long_image:
-    # 超过高度阈值或宽高比阈值的长图必须切分后再处理（禁止整图送模型）
+    # 超过高度阈值或宽高比阈值的长图必须切分后再处理（禁止整图送入 OCR）
     max_height: 4500
     max_aspect_ratio: 2.2
     overlap: 96
     segment_max_side: 2000
-  model_image_max_side: 1600
-  # Qwen 侧单图 data URL 字节上限
-  model_segment_max_bytes: 9437184
-
-document:
-  render_dpi: 300
-  image_max_side: 6000
-  segment_max_side: 2400      # 每段最长边（兼顾 Qwen 清晰度与单图体积）
-  segment_max_height: 420     # 每段显示高度目标（密集表格按行带切段，避免小字误读/超时）
-  concurrency: 4
-  agent_max_tokens: 8192
-
-ocr:
-  # 本地 OCR 为主解析路径；Qwen 按段结构化重读并交叉校验（低置信/风险页复核、本地 OCR 失败兜底）
-  always_crosscheck: false    # 安全模式：开启后所有本地 OCR 结果都与 Qwen 交叉校验（不可用则降级 0.60）
-  review_low_ratio: 0.25      # 低置信记录占比 ≥ 该值时触发 Qwen 复核
-  review_on_no_grid: true     # 无表格线且表头/列推导不可靠时触发 Qwen 复核（表头稳定推列 + 续段完整复用列定义不算风险）
-  review_on_no_header: true   # 无表头且无法干净复用上一段列定义时触发 Qwen 复核
-  review_on_column_risk: true # 丢列/串列/无效字段/丢行比例等列风险指标超阈值时触发 Qwen 复核
-
-model:
-  # 连接配置（base_url/model/api_key）来自 model_defaults.json（gitignore，随安装包内置）
-  enabled: true
-  auto_fallback: true
-  timeout_seconds: 120
-  max_retries: 1
-  max_tokens: 4096
-  # 只对低于置信度阈值的字段/记录调用模型兜底
-  fallback_confidence: 0.80
-  # 置信度分级（确定性推导，不直接信任模型自报）
-  confidence_confirmed: 0.90
-  confidence_warn: 0.60
-  confidence_invalid: 0.40

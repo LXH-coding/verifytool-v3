@@ -1,14 +1,13 @@
 """自动推断字段映射（姓名 / 账号 / 金额）。
 
-分层策略（配置驱动）：
+分层策略（配置驱动，纯本地确定性推断）：
 1. 表头别名线索（复用 parsers.header_map 的别名/排除/强命中规则）；
 2. 列内容特征（确定性格式判断：姓名形态、账号位数、金额可解析、序号列排除）；
 3. 两侧同值交集（同一列在文件1/文件2 都出现相同姓名/账号/金额）；
-4. 综合打分并一对一分配（每列只映射一个字段）；
-5. 歧义/低置信槽位可选调用内网模型兜底（结果仍须是两侧真实存在的列名）。
+4. 综合打分并一对一分配（每列只映射一个字段）。
 
-输出 ``{file1, file2, confidence, sources, evidence, used_ai, ai_error}``；
-source 取值：auto（内容/交集推断）、header（仅表头别名回退）、ai、none。
+输出 ``{file1, file2, confidence, sources, evidence}``；
+source 取值：auto（内容/交集推断）、header（仅表头别名回退）、none。
 """
 from __future__ import annotations
 
@@ -225,13 +224,8 @@ def _header_fallback(cols: list[str], cfg: dict) -> dict[str, int | None]:
     return out
 
 
-def _sample_dict(profile: _ColumnProfile) -> list[str]:
-    return profile.values[:3]
-
-
-def infer_mapping(ext1, ext2, cfg: dict | None = None, gateway=None,
-                  use_ai: bool = False) -> dict:
-    """根据两份 Extraction 推断字段映射（本地确定性 + 可选 AI 兜底）。"""
+def infer_mapping(ext1, ext2, cfg: dict | None = None) -> dict:
+    """根据两份 Extraction 推断字段映射（纯本地确定性打分）。"""
     cfg = cfg or load_config()
     icfg = cfg.get("inference") or {}
     sample_limit = int(icfg.get("sample_rows", 200))
@@ -287,8 +281,6 @@ def infer_mapping(ext1, ext2, cfg: dict | None = None, gateway=None,
                     "file2": {f: "none" for f in FIELDS}},
         "evidence": {"file1": {f: "" for f in FIELDS},
                      "file2": {f: "" for f in FIELDS}},
-        "used_ai": False,
-        "ai_error": None,
     }
     for f in FIELDS:
         if f in chosen:
@@ -320,31 +312,4 @@ def infer_mapping(ext1, ext2, cfg: dict | None = None, gateway=None,
             out["confidence"][side][f] = 0.45
             out["sources"][side][f] = "header"
             out["evidence"][side][f] = f"表头命中「{col}」"
-
-    # AI 兜底：仅低置信/未命中的槽位
-    low = [(side, f) for side in ("file1", "file2") for f in FIELDS
-           if out["confidence"][side][f] < auto_conf]
-    if use_ai and gateway is not None and low:
-        from ..extractors.model_extractor import suggest_mapping
-        try:
-            for side, cols, profs, fb in (("file1", cols1, prof1, fb1), ("file2", cols2, prof2, fb2)):
-                side_low = [f for s, f in low if s == side]
-                if not side_low:
-                    continue
-                samples = {c: _sample_dict(profs[c]) for c in cols}
-                sugg = suggest_mapping(gateway, cols, cfg, samples=samples)
-                used_cols = {x for ff, x in out[side].items() if x and ff not in side_low}
-                for f in side_low:
-                    col = sugg.get(f)
-                    if not col or col not in cols or col in used_cols:
-                        continue
-                    # 用表头/内容线索给 AI 结果一个可解释的置信度
-                    out[side][f] = col
-                    out["confidence"][side][f] = 0.55
-                    out["sources"][side][f] = "ai"
-                    out["evidence"][side][f] = f"内网模型建议「{col}」（已通过列名校验）"
-                    used_cols.add(col)
-                out["used_ai"] = True
-        except Exception as e:  # 模型失败不影响本地结果
-            out["ai_error"] = f"{type(e).__name__}: {e}"
     return out

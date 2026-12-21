@@ -79,7 +79,6 @@ def merge_extractions(extractions: list[Extraction], cfg: dict | None = None) ->
     component_diags = []
     declared_raws: list[str] = []
     any_ocr = any(e.source == "ocr" for e in exts)
-    any_model = any(e.source in ("ocr", "model") for e in exts)
     total_pages = 0
 
     for e, label in zip(exts, labels):
@@ -120,8 +119,7 @@ def merge_extractions(extractions: list[Extraction], cfg: dict | None = None) ->
     text_total = format_declared_total(declared_raws)
     if text_total is not None:
         declared = FieldValue(raw=text_total, normalized=text_total,
-                              source=("ocr" if any_ocr else
-                                      ("model" if any_model else "rule")),
+                              source=("ocr" if any_ocr else "rule"),
                               confidence=1.0, valid=None)
     confs = [r.confidence for r in merged_records if r.confidence > 0]
     return Extraction(

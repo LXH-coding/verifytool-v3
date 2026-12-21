@@ -141,7 +141,8 @@ def main():
     from rapidocr.utils.typings import LangRec, ModelType, OCRVersion
 
     variants = {
-        "baseline": {},
+        # baseline 显式固定裁剪 rec small，避免随生产默认（已升级 medium）漂移
+        "baseline": {"crop": {"Rec.model_type": ModelType.SMALL}},
         "crop_rec_medium": {"crop": {"Rec.model_type": ModelType.MEDIUM}},
         "crop_det_rec_medium": {"crop": {"Det.model_type": ModelType.MEDIUM,
                                          "Rec.model_type": ModelType.MEDIUM}},

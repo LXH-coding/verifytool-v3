@@ -4,7 +4,7 @@
 confidence 来自 OCR 置信度、normalized/valid 来自确定性校验层）。
 长图在入口处切分；PDF 每页按真实页码计（页内分段号放 meta["seg"]），
 独立图片按长图段序号计；每段独立诊断后按页合并，并计算扫描页风险标记，
-供 Qwen 按段结构化复核 / 兜底触发（见 document/review.py）。
+由本地质量守卫（见 ocr/quality.py）对风险页与歧义字段做确定性降级。
 """
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ from .layout import (
     looks_like_repeat_header, map_columns, remap_columns, reuse_prior_columns,
 )
 from .long_image import guard_no_whole_long_image, split_long_image
+from .quality import AMBIGUOUS_NOTE, apply_local_quality_guard, downgrade_field
 from .source import (
     image_text_height, imread_unicode, no_rows_message, open_source, render_page,
 )
@@ -84,7 +85,7 @@ def _refine_cell_scored(engine, img, x0, x1, band, fallback, fallback_score,
     """三字段共用的原图精识 + 分歧复核 → (文本, 置信度, 是否歧义)。
 
     歧义：refined（2x 精识）/ fallback（行带文本）/ second（3x 复核）中所有非空
-    候选互不相同（没有任何两个一致），需要由 Qwen 复核兜底。
+    候选互不相同（没有任何两个一致），由本地质量守卫降级待确认。
     """
     y0, y1 = band
     refined, s2 = ocr_crop_scored(engine, img, x0 + 2, x1 - 2, y0 + 2, y1 - 2, scale=2)
@@ -195,7 +196,7 @@ def _page_risk_flags(d: dict) -> list[str]:
 
     无网格截图/长图续段并不天然是风险：首段能由表头稳定推列
     （header_fields≥2 且列数≥3），或续段无表头但完整复用上一段列定义
-    （remap_dropped=0 且有数据行）时，视为布局可靠，不触发 Qwen 复核；
+    （remap_dropped=0 且有数据行）时，视为布局可靠，不触发质量守卫降级；
     只有列推导不可靠/丢列/校验或串列指标超阈值时才打风险标记。
     """
     if not d or d.get("source") != "ocr":
@@ -327,6 +328,8 @@ def _scan_rows(page, seg, img, bands, intervals, columns, field_col, items,
                 if ambiguous and diag is not None:
                     diag["ambiguous_cells"] = diag.get("ambiguous_cells", 0) + 1
                 fields[field] = _make_field(field, val, sc, cfg, "ocr")
+                if ambiguous:
+                    downgrade_field(fields[field], cfg, AMBIGUOUS_NOTE)
             fv = fields[field]
             if diag is not None and fv.raw.strip() and fv.valid is False:
                 diag["invalid_fields"] = diag.get("invalid_fields", 0) + 1
@@ -754,13 +757,15 @@ def extract_pdf(path, dpi=300, cfg=None, progress=None, source_type=None):
         }
 
         report("提取完成")
-        return Extraction(
+        ext = Extraction(
             path=str(path), kind=("image" if is_img else "pdf"),
             headers=ref_cols, field_map=field_names, records=all_rows,
             declared_total=declared_total, pages=total_pages,
             source=source, confidence=ext_conf,
             diagnostics=diagnostics,
         )
+        apply_local_quality_guard(ext, cfg)
+        return ext
     finally:
         if doc is not None:
             try:
