@@ -17,7 +17,7 @@ v3 在 v2 基础上把本地 OCR（RapidOCR/onnxruntime/opencv/numpy）**全部�
   - 文本层 PDF：pdfplumber 确定性解析（`source=text`）；
   - 图片/扫描件 PDF：PyMuPDF/Pillow 渲染并按行带切段 → **MinerU**（`MinerU2.5-Pro-1.2B`，OCR 纯文本）+ **Qwen**（`Qwen3.8-27B`，结构化表头/数据行）双通道并行 → 确定性交叉校验；
   - 交叉校验：Qwen 的姓名/账号/金额须在 MinerU 文本中以完整 token 命中（可识别并消解「交易笔数 1 + 8300.00 → 18300.00」这类相邻列粘连）；命中 → 置信度 0.90、`source=mineru`；未命中/冲突 → 降级 0.60 进入「待确认」；校验失败 → 0.40 拒收；
-  - MinerU 超时/截断 → 自动对半切图重试；整段失败 → 采用 Qwen 结果（`source=model`）；Qwen 失败 → MinerU 纯文本兜底（仅列数一致时）。
+  - MinerU 输出截断（`finish_reason=length`）→ 自动对半切图重试；MinerU 整段失败（超时/错误）→ Qwen 字段降级 0.60 进入「待确认」（未交叉校验，不静默高置信）；Qwen 失败 → MinerU 纯文本兜底（仅列数一致时）。
 - **每条字段自带 `source`（`rule/text/mineru/model`）与 `confidence`**；低置信字段不直接判「差异」，进入「待确认」队列
 - **确定性校验**：金额（Decimal）、账号（14~22 位）、身份证（18 位校验码）、日期、单号；模型输出不通过即拒收
 - **长图/密集页强制切段**（禁止整张长图或超限图直接送模型；单段最长边 ≤ 2400px，满足 MinerU <3500×3500 限制）
@@ -114,7 +114,7 @@ npm run tauri:dev
 ## 打包与发布
 
 ```bash
-# 仅用户级 NSIS 安装包（安装到 %LOCALAPPDATA%\Programs\通用核对工具，无需管理员）
+# 仅用户级 NSIS 安装包（安装到 %LOCALAPPDATA%\通用核对工具，无需管理员）
 D:\python.exe -X utf8 scripts\build_sidecar.py        # PyInstaller onedir → dist/verifytool-sidecar/（约 112MB）
 D:\python.exe -X utf8 scripts\build_release.py --notes "更新说明"
 #   → sidecar + 前端 + tauri build(nsis) + SHA256SUMS + ed25519 签名 latest.json，产物在 release/v3.0.0/

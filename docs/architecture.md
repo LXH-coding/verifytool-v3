@@ -62,8 +62,8 @@ Tauri 2 桌面壳 (Rust)                         Python sidecar (verifytool serv
    - 账号：纯数字串匹配，要求后一位非数字（前一位可为数字，因为前一列常是预填单号等纯数字列）；
    - 金额：按规范 Decimal 生成模式，允许后接日期（`YYYY-MM-DD`）；若匹配前紧邻连续数字且其尾部等于本行其它 1~4 位数值列（如「交易笔数=1」），判为 `merged`（相邻列粘连，已按结构化列拆分）；
    - 以「账号/姓名」锚定最佳 MinerU 行；命中（`ok`/`merged`）→ 字段 `confidence=0.90`、`source=mineru`；未命中/冲突 → 降级 `0.60` 并写入 notes（比对层进入「待确认」，不直接判差异）；校验失败字段维持 `0.40 / valid=False`；
-   - MinerU 整段失败（超时/HTTP 错误）→ Qwen 字段保持 `0.90 / source=model` 并加 notes；Qwen 失败且 MinerU 存在 → 仅当空白分词列数与已知表头一致时按列分列，置信度 0.60。
-3. **失败重试**：MinerU `finish_reason=length` 或超时 → `split_in_half` 对半切开重试（深度 ≤1）并拼接文本；Qwen 失败 → 对半切开重试并合并 records。
+   - MinerU 整段失败（超时/HTTP 错误）→ 没有第二来源可交叉校验：Qwen 字段降级 `0.60` 并写入 notes（比对层进入「待确认」，与基准侧恰好一致的行仍可为 ok；不会把未校验的模型输出当作高置信，也不会直接判差异）；若显式关闭 `mineru.crosscheck` 则保留 `0.90 / source=model`；Qwen 失败且 MinerU 存在 → 仅当空白分词列数与已知表头一致时按列分列，置信度 0.60。
+3. **失败重试**：MinerU `finish_reason=length` → `split_in_half` 对半切开重试（深度 ≤1）并拼接文本；超时不重试（避免排队放大）；Qwen 失败 → 对半切开重试并合并 records。
 4. **聚合**：首段确定参考表头/字段映射；续段列名/列位归一；跳过重复表头行；`合计/小计/总计` 行 → `declared_total` 并停止该段；`is_record_row` 过滤空行/非人员行；跨段相邻重叠去重（相同 `(name, 账号数字, 金额规范串)`，或姓名+金额相同视为重叠 OCR 抖动副本）。
 5. **缓存**：`service.extract_file` 进程内 LRU（24），key 含 `(abs path, mtime_ns, size, sheet, dpi, cfg 指纹, 模型配置指纹)`；返回深拷贝；文档解析结果（含交叉校验）整体缓存，重复 `inspect`/`compare` 秒级。
 

@@ -181,5 +181,5 @@ VERIFYTOOL_UPDATE_FEED=http://127.0.0.1:8765/latest.json "<安装目录>/通用�
 
 ## 7. 卸载与用户数据
 
-- NSIS 用户级安装包卸载只移除安装目录（`%LOCALAPPDATA%\Programs\通用核对工具` 或安装时目录），不删除 `%APPDATA%\com.verifytool.desktop`；
+- NSIS 用户级安装包卸载只移除安装目录（`%LOCALAPPDATA%\通用核对工具` 或安装时目录），不删除 `%APPDATA%\com.verifytool.desktop`；
 - 彻底清理：卸载后手工删除 `%APPDATA%\com.verifytool.desktop`、`%TEMP%\verifytool-update*`、`%TEMP%\verifytool-updater`。

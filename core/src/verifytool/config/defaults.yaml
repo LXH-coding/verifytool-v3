@@ -149,7 +149,7 @@ model:
   # 连接配置（base_url/model/api_key）来自 model_defaults.json（gitignore，随安装包内置）
   enabled: true
   auto_fallback: true
-  timeout_seconds: 150
+  timeout_seconds: 120
   max_retries: 1
   max_tokens: 4096
   # 只对低于置信度阈值的字段/记录调用模型兜底

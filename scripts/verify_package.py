@@ -188,10 +188,15 @@ def main() -> int:
     args = ap.parse_args()
     release_dir = args.release_dir
     if not release_dir:
-        cands = sorted(glob.glob(os.path.join(ROOT, "release", "v*")), key=os.path.getmtime, reverse=True)
-        if not cands:
-            raise SystemExit("未找到 release/v* 目录（先运行 scripts/build_release.py）")
-        release_dir = cands[0]
+        conf = json.load(open(os.path.join(ROOT, "src-tauri", "tauri.conf.json"), encoding="utf-8"))
+        pref = os.path.join(ROOT, "release", f"v{conf.get('version')}")
+        if os.path.isdir(pref):
+            release_dir = pref
+        else:
+            cands = sorted(glob.glob(os.path.join(ROOT, "release", "v*")), key=os.path.getmtime, reverse=True)
+            if not cands:
+                raise SystemExit("未找到 release/v* 目录（先运行 scripts/build_release.py）")
+            release_dir = cands[0]
     res = verify_feed(release_dir)
     if args.no_install:
         print("跳过静默安装校验")

@@ -319,7 +319,7 @@ def _looks_like_timeout(err: str) -> bool:
 
 
 def _merge_mineru_halves(gateway, img, cfg, page, depth):
-    """把图对半切开分别识别 MinerU 并合并文本（截断/超时重试用）。"""
+    """把图对半切开分别识别 MinerU 并合并文本（输出截断 finish_reason=length 时重试用）。"""
     halves = split_in_half(img)
     if len(halves) < 2:
         return None
@@ -346,17 +346,14 @@ def _merge_mineru_halves(gateway, img, cfg, page, depth):
 
 
 def _run_mineru_with_split(gateway, img, cfg, page, depth=0):
-    """调用 MinerU；finish_reason=length（截断）或超时 → 把图对半切开重试并合并文本。"""
+    """调用 MinerU；finish_reason=length（截断）时把图对半切开重试并合并文本。
+
+    超时不在此重试（超时重试代价大且易放大排队；由聚合层按 Qwen 结果 + 降级待确认处理）。
+    """
     try:
         res = mineru.recognize_image(gateway, img, cfg=cfg, page=page)
     except Exception as e:
-        err = f"{type(e).__name__}: {e}"
-        if depth >= 1 or not _looks_like_timeout(err):
-            return None, err
-        merged = _merge_mineru_halves(gateway, img, cfg, page, depth)
-        if merged is not None:
-            return merged, None
-        return None, err
+        return None, f"{type(e).__name__}: {e}"
     if not res.get("truncated") or depth >= 1:
         if res.get("truncated"):
             res["split_truncated"] = True
@@ -503,13 +500,24 @@ def _run_unit(unit: dict, headers_hint, cfg: dict, gateway, ai_pool) -> dict:
                                                     for r in agent_ext.records)
                                     else "model")
         elif mineru_res is None and agent_ext.records:
+            # MinerU 未返回可用文本（超时/失败）：没有第二来源交叉校验，
+            # 按确定性置信度策略把 Qwen 字段降级为「待确认」（不会静默当作高置信/直接判差异）。
+            _confirmed, warn_thr, _invalid = _conf(cfg)
+            no_crosscheck = bool((cfg.get("mineru") or {}).get("crosscheck", True))
             for r in agent_ext.records:
                 for f in ("name", "account", "amount"):
                     fv = r.fields.get(f)
                     if fv is not None and fv.raw.strip() and fv.valid is not False:
-                        note = "MinerU 未返回可用文本，采用 Qwen 结构化结果"
+                        if no_crosscheck:
+                            fv.confidence = min(fv.confidence, warn_thr)
+                            note = "MinerU 未返回可用文本（超时/失败），未交叉校验，已降级待确认"
+                        else:
+                            note = "MinerU 未返回可用文本，采用 Qwen 结构化结果"
                         if note not in fv.notes:
                             fv.notes.append(note)
+                vals = [r.fields[f].confidence for f in ("name", "account", "amount")
+                        if r.fields.get(f) and r.fields[f].raw.strip()]
+                r.confidence = sum(vals) / len(vals) if vals else r.confidence
         diag["headers"] = list(agent_ext.headers or [])
         diag["rows"] = len(agent_ext.records)
     return {

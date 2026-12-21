@@ -81,11 +81,13 @@ async function main() {
   let cdp = null;
   try {
     let target = null;
-    for (let i = 0; i < 80 && !target; i++) {
+    for (let i = 0; i < 100 && !target; i++) {
       await sleep(500);
       try {
         const list = await httpJson("http://127.0.0.1:9222/json/list");
-        target = list.find((t) => t.type === "page") || null;
+        target = list.find((t) => t.type === "page"
+          && (String(t.url || "").includes("tauri.localhost") || String(t.url || "").startsWith("http")
+              || String(t.title || "").includes("通用核对工具"))) || null;
       } catch {}
     }
     if (!target) throw new Error("WebView2 CDP 未响应");

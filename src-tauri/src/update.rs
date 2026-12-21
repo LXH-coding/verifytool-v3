@@ -1214,12 +1214,14 @@ fn fail_and_relaunch(install_dir: &Path, exe_name: &str, msg: &str) -> i32 {
 
 /// 更新助手入口：`--apply-update <installer> <sha256> <version> <pid> <install_dir> <exe_name>`。
 pub fn run_apply_update(args: &[String]) -> i32 {
-    let installer = args.get(1).cloned().unwrap_or_default();
-    let sha256 = args.get(2).cloned().unwrap_or_default();
-    let version = args.get(3).cloned().unwrap_or_default();
-    let pid: u32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0);
-    let install_dir = PathBuf::from(args.get(5).cloned().unwrap_or_default());
-    let exe_name = args.get(6).cloned().unwrap_or_default();
+    // args[0]=exe, args[1]="--apply-update", args[2..]=installer sha256 version pid install_dir exe_name
+    let base = if args.get(1).map(|s| s.as_str()) == Some("--apply-update") { 2 } else { 1 };
+    let installer = args.get(base).cloned().unwrap_or_default();
+    let sha256 = args.get(base + 1).cloned().unwrap_or_default();
+    let version = args.get(base + 2).cloned().unwrap_or_default();
+    let pid: u32 = args.get(base + 3).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let install_dir = PathBuf::from(args.get(base + 4).cloned().unwrap_or_default());
+    let exe_name = args.get(base + 5).cloned().unwrap_or_default();
     if installer.is_empty()
         || sha256.is_empty()
         || version.is_empty()

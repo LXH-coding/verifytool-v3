@@ -219,7 +219,7 @@ def main() -> int:
     sig_b64 = base64.b64encode(key.sign(msg)).decode("ascii")
 
     notes = args.notes or ""
-    if args.notes_file and os.path.isfile(args.notes_file):
+    if not notes and args.notes_file and os.path.isfile(args.notes_file):
         notes = open(args.notes_file, encoding="utf-8").read().strip()
     if not notes:
         notes = f"通用核对工具 v{version}"
