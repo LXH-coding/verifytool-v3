@@ -1,18 +1,21 @@
-"""v3 核心契约测试（秒级，不跑真实模型）。
+"""v3 核心契约测试（秒级，不启动真实 OCR / 不调用真实模型）。
 
 覆盖硬约束：
-- 所有抽取结果带 source/confidence（rule/text/mineru/model）；
+- 所有抽取结果带 source/confidence（rule/text/ocr/model）；遗留来源值在反序列化时映射为 ocr；
 - 低置信字段不直接判「差异」→「待确认」；
 - 模型输出必须过确定性校验，不通过即拒收（valid=False, confidence=0.40）；
-- 长图必须切分后处理；MinerU 纯文本交叉校验（含相邻列粘连消解）；
+- 长图必须切分后处理；本地 OCR 页编号统一（混合 PDF / 多段页 / 图片多段）；
+- Qwen 复核触发（低置信/无表格线/无表头/列风险/失败段/always 安全模式）；
+- 交叉校验字段语义（一致 0.90、冲突 0.60、本地空/非法补齐、Qwen-only 过滤与归一）；
+- 单 Qwen HTTP 网关（agent_model + max_tokens、SSE）；
+- 本地 OCR + Qwen 兜底流水线（假 OCR 抽取器 + 假网关）、缓存深拷贝与指纹；
 - 表格解析（JSON / HTML colspan-rowspan / Markdown 管道表）；
-- 双模型 HTTP 网关（target=mineru/agent、max_completion_tokens 回退、SSE）；
-- 对齐优先记录键，无键按行号并提示风险；
-- parser/extractor 注册表可插拔；配置驱动；
+- 对齐优先记录键，无键按行号并提示风险；parser/extractor 注册表可插拔；配置驱动；
 - 原始值+归一化值双留档；任务可追溯（SQLite + 审计）。
 """
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -21,18 +24,31 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(CORE, "src"))
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
 
-from PIL import Image, ImageDraw  # noqa: E402
-
+# 先导入 verifytool（触发 Windows CRT 预载），再导入 numpy/cv2
 from verifytool import service  # noqa: E402
 from verifytool.config import load_config  # noqa: E402
 from verifytool.matching.aligner import align_records  # noqa: E402
-from verifytool.matching.matcher import compare_extractions  # noqa: E402
-from verifytool.models import Extraction, FieldValue, Record  # noqa: E402
-from verifytool.document.source import (  # noqa: E402
-    guard_no_whole_long_image, is_long_image, split_long_image, split_page_segments,
+from verifytool.matching.matcher import apply_mapping, compare_extractions  # noqa: E402
+from verifytool.models import (  # noqa: E402
+    CompareResult, Extraction, FieldValue, Record, SOURCES,
 )
 from verifytool.validators.fields import validate_field, validate_id_card  # noqa: E402
+
+import numpy as np  # noqa: E402
+from PIL import Image, ImageDraw  # noqa: E402
+
+from verifytool.ocr.long_image import (  # noqa: E402
+    guard_no_whole_long_image, is_long_image, split_long_image,
+)
+from verifytool.document.source import (  # noqa: E402
+    is_long_image as doc_is_long_image, split_page_segments,
+)
 
 OK = []
 FAILED = []
@@ -44,14 +60,36 @@ def check(name, cond, detail=""):
 
 
 def _rec(name="张三", account="6226090100262290", amount="100",
-         conf=1.0, source="rule", valid_acc=True, valid_amt=True):
-    return Record(row_no=1, fields={
+         conf=1.0, source="rule", valid_acc=True, valid_amt=True,
+         page=None, row_no=1):
+    return Record(row_no=row_no, page=page, source=source, confidence=conf, fields={
         "name": FieldValue(raw=name, normalized=name, source=source, confidence=conf),
         "account": FieldValue(raw=account, normalized=account, source=source,
                               confidence=conf, valid=valid_acc),
         "amount": FieldValue(raw=amount, normalized=amount, source=source,
                              confidence=conf, valid=valid_amt),
     })
+
+
+def _qrec(name="张三", account="6226090100262290", amount="100", page=1,
+          headers=("姓名", "账号", "金额"), conf=0.9):
+    """模拟 agent.build_table_extraction 产出的一条 Qwen 记录。"""
+    cfg = load_config()
+    raw_vals = {"name": name, "account": account, "amount": amount}
+    fields = {}
+    for fld, raw in raw_vals.items():
+        valid, norm, notes = validate_field(fld, raw, cfg)
+        if valid is False:
+            c = 0.40
+        else:
+            c = conf if (raw or "").strip() else 0.0
+        fields[fld] = FieldValue(raw=raw, normalized=norm or "", source="model",
+                                 confidence=c, valid=valid, notes=notes)
+    raw_cols = {headers[0]: name, headers[1]: account, headers[2]: amount}
+    return Record(row_no=1, page=page, fields=fields, source="model",
+                  confidence=conf, raw_cols=raw_cols,
+                  meta={"qwen_field_map": {"name": headers[0], "account": headers[1],
+                                           "amount": headers[2]}})
 
 
 def _ext(records, source="rule", field_map=None):
@@ -62,17 +100,39 @@ def _ext(records, source="rule", field_map=None):
 
 
 def main():
-    print("[1] 统一数据契约：FieldValue/Record/Extraction 带 source/confidence")
-    r = _rec(conf=0.9, source="mineru")
+    print("[1] 统一数据契约：SOURCES / 遗留来源映射 / ocr 默认配置")
+    check("SOURCES = rule/text/ocr/model", SOURCES == ("rule", "text", "ocr", "model"),
+          str(SOURCES))
+    r = _rec(conf=0.9, source="ocr")
     d = r.to_dict()
     check("Record 序列化含 fields.source/confidence",
-          d["fields"]["name"]["source"] == "mineru" and d["fields"]["name"]["confidence"] == 0.9)
-    ext = _ext([r], source="mineru")
+          d["fields"]["name"]["source"] == "ocr" and d["fields"]["name"]["confidence"] == 0.9)
+    ext = _ext([r], source="ocr")
     ext2 = Extraction.from_dict(ext.to_dict())
     check("Extraction to_dict/from_dict 往返一致",
           ext2.records[0].fields["account"].raw == r.fields["account"].raw)
     check("raw 与 normalized 同时保留",
           "raw" in d["fields"]["name"] and "normalized" in d["fields"]["name"])
+    fv_old = FieldValue.from_dict({"raw": "张三", "normalized": "张三",
+                                   "source": "mineru", "confidence": 0.9})
+    r_old = Record.from_dict({"source": "mineru", "fields": {
+        "name": {"raw": "张三", "source": "mineru"}}})
+    e_old = Extraction.from_dict({"source": "mineru", "records": [{
+        "source": "mineru", "fields": {"name": {"raw": "张三", "source": "mineru"}}}]})
+    check("遗留来源值在 from_dict 映射为 ocr（FieldValue/Record/Extraction）",
+          fv_old.source == "ocr" and r_old.source == "ocr"
+          and r_old.fields["name"].source == "ocr"
+          and e_old.source == "ocr" and e_old.records[0].source == "ocr"
+          and e_old.records[0].fields["name"].source == "ocr")
+    cfg0 = load_config()
+    ocfg0 = cfg0.get("ocr") or {}
+    check("ocr 默认配置（always_crosscheck=false / review_low_ratio=0.25 等）",
+          ocfg0.get("always_crosscheck") is False
+          and ocfg0.get("review_low_ratio") == 0.25
+          and ocfg0.get("review_on_no_grid") is True
+          and ocfg0.get("review_on_no_header") is True
+          and ocfg0.get("review_on_column_risk") is True
+          and "ocr" in cfg0, str(ocfg0))
 
     print("[2] 确定性校验层")
     cfg = load_config()
@@ -95,9 +155,9 @@ def main():
           f"{ok_date} {norm_date}")
 
     print("[3] 低置信不直接判「差异」→「待确认」")
-    r1 = _rec(amount="100", conf=0.6, source="mineru")
-    r2 = _rec(amount="200", conf=0.6, source="mineru")
-    res = compare_extractions(_ext([r1], "mineru"), _ext([r2], "mineru"), cfg=cfg,
+    r1 = _rec(amount="100", conf=0.6, source="ocr")
+    r2 = _rec(amount="200", conf=0.6, source="ocr")
+    res = compare_extractions(_ext([r1], "ocr"), _ext([r2], "ocr"), cfg=cfg,
                               record_key=["account"])
     check("低置信不一致 → status=pending", res.items[0].status == "pending",
           res.items[0].status)
@@ -111,6 +171,21 @@ def main():
           res2.items[0].status)
     check("diff_fields 记录双方 FieldValue + low_confidence",
           res2.items[0].diff_fields["amount"]["low_confidence"] is False)
+    rec_ocr = Record(row_no=1, source="ocr", confidence=0.7, fields={
+        "name": FieldValue(raw="张三", normalized="张三", source="ocr", confidence=0.7),
+        "account": FieldValue(raw="6226090100262290", normalized="6226090100262290",
+                              source="ocr", confidence=0.7, valid=True),
+        "amount": FieldValue(raw="", normalized="", source="ocr", confidence=0.0),
+    }, raw_cols={"姓名": "张三", "账号": "6226090100262290", "金额": "100"})
+    e_ocr = Extraction(path="x", kind="image", headers=["姓名", "账号", "金额"],
+                       field_map={"name": "姓名", "account": "账号", "amount": None},
+                       records=[rec_ocr], source="ocr")
+    e_map = apply_mapping(e_ocr, {"amount": "金额"}, cfg)
+    check("matcher 手工改映射时 ocr 记录保留原置信度（不按 1.0）",
+          e_map.records[0].fields["amount"].source == "ocr"
+          and abs(e_map.records[0].fields["amount"].confidence - 0.7) < 1e-9
+          and e_map.records[0].fields["amount"].raw == "100",
+          f"{e_map.records[0].fields['amount'].confidence}")
 
     print("[4] 记录对齐：记录键优先；无主键行号对齐并提示风险")
     ra = _rec(account="A1", amount="1")
@@ -129,11 +204,10 @@ def main():
           [i.status for i in res3.items])
     check("诊断里带对齐告警", bool(res3.diagnostics["alignment"]["warnings"]))
 
-    print("[5] 长图必须先切分（禁止整图送模型）")
-    tall = Image.new("RGB", (600, 5000), "white")
-    dr = ImageDraw.Draw(tall)
-    dr.rectangle((50, 1000, 550, 1100), fill="black")
-    dr.rectangle((50, 3000, 550, 3100), fill="black")
+    print("[5] 长图必须先切分（禁止整图送 OCR/模型）")
+    tall = np.full((5000, 600, 3), 255, dtype=np.uint8)
+    tall[1000:1100, 50:550] = 0
+    tall[3000:3100, 50:550] = 0
     check("5000x600 被识别为长图", is_long_image(tall, cfg) is True)
     segs = split_long_image(tall, cfg)
     check("长图切成多段", len(segs) >= 2, f"{len(segs)} 段")
@@ -141,25 +215,28 @@ def main():
           all(not is_long_image(s["img"], cfg) for s in segs))
     raised = False
     try:
-        guard_no_whole_long_image(tall, cfg, what="MinerU")
+        guard_no_whole_long_image(tall, cfg, what="RapidOCR")
     except ValueError:
         raised = True
     check("guard 对整张长图抛错", raised)
-    normal = Image.new("RGB", (800, 600), "white")
+    normal = np.full((800, 600, 3), 255, dtype=np.uint8)
     check("普通图不切分", len(split_long_image(normal, cfg)) == 1)
-    # 密集宽页：缩放后超过 segment_max_height → 按行切段，每段不再是长图
     wide = Image.new("RGB", (3000, 2400), "white")
     d2 = ImageDraw.Draw(wide)
     for y in range(100, 2400, 80):
         d2.line((100, y, 2900, y), fill="black", width=2)
         d2.text((120, y + 20), "row text " * 10, fill="black")
     psegs = split_page_segments(wide, cfg)
-    check("密集宽页按行切成多段且每段可通过 guard",
-          len(psegs) >= 2 and all(not is_long_image(s["img"], cfg) for s in psegs)
+    check("密集宽页按行切成多段且每段合规",
+          len(psegs) >= 2 and all(not doc_is_long_image(s["img"], cfg) for s in psegs)
           and all("img" in s for s in psegs), f"{len(psegs)} 段")
-    shot_segs = split_page_segments(tall, cfg)
+    tall_img = Image.new("RGB", (600, 5000), "white")
+    dr = ImageDraw.Draw(tall_img)
+    dr.rectangle((50, 1000, 550, 1100), fill="black")
+    dr.rectangle((50, 3000, 550, 3100), fill="black")
+    shot_segs = split_page_segments(tall_img, cfg)
     check("长图 split_page_segments 同样切成多段且每段合规",
-          len(shot_segs) >= 2 and all(not is_long_image(s["img"], cfg) for s in shot_segs),
+          len(shot_segs) >= 2 and all(not doc_is_long_image(s["img"], cfg) for s in shot_segs),
           f"{len(shot_segs)} 段")
 
     print("[6] 模型输出必须通过确定性校验（不能绕过）")
@@ -205,12 +282,13 @@ def main():
     print("[7] 注册表可插拔 + 配置驱动")
     from verifytool.registry import EXTRACTORS, PARSERS
     check("PARSERS 已注册 xlsx/csv", ".xlsx" in PARSERS.keys() and ".csv" in PARSERS.keys())
-    check("EXTRACTORS 已注册 rule/mineru/model",
-          all(k in EXTRACTORS.keys() for k in ("rule", "mineru", "model")))
+    check("EXTRACTORS 已注册 rule/ocr/model",
+          all(k in EXTRACTORS.keys() for k in ("rule", "ocr", "model"))
+          and len(EXTRACTORS.keys()) == 3, str(EXTRACTORS.keys()))
     cfg2 = load_config({"thresholds": {"confidence_low": 0.5}})
     rl1 = _rec(amount="100", conf=0.6)
     rl2 = _rec(amount="200", conf=0.6)
-    res_low = compare_extractions(_ext([rl1], "mineru"), _ext([rl2], "mineru"), cfg=cfg2,
+    res_low = compare_extractions(_ext([rl1], "ocr"), _ext([rl2], "ocr"), cfg=cfg2,
                                   record_key=["account"])
     check("阈值可配置（0.5 时 0.6 置信可判 diff）", res_low.items[0].status == "diff",
           res_low.items[0].status)
@@ -218,6 +296,29 @@ def main():
     custom_cfg = load_config({"fields": {"amount": {"aliases": ["到账数"]}}})
     fi = field_indices(["到账数", "姓名"], custom_cfg)
     check("字段别名配置驱动（自定义列名可映射）", fi.get("amount") == 0, str(fi))
+    src_dir = os.path.join(CORE, "src")
+    code = ("import sys; sys.path.insert(0, %r); import verifytool.extractors; "
+            "print(int('cv2' in sys.modules), int('numpy' in sys.modules))" % src_dir)
+    proc = subprocess.run([sys.executable, "-X", "utf8", "-c", code],
+                          capture_output=True, text=True, encoding="utf-8",
+                          errors="replace")
+    check("import verifytool.extractors 不加载 cv2/numpy（OCR 延迟导入）",
+          (proc.stdout or "").strip().split() == ["0", "0"],
+          f"{(proc.stdout or '').strip()} {(proc.stderr or '')[:80]}")
+    import io
+    from contextlib import redirect_stdout
+    from verifytool import cli as _cli
+    _cli_buf = io.StringIO()
+    _cli_ok = False
+    try:
+        with redirect_stdout(_cli_buf):
+            _cli.cmd_model_info(None)
+        _mi_cli = json.loads(_cli_buf.getvalue())
+        _cli_ok = ("api_key" not in _mi_cli and "api_key_masked" not in _mi_cli
+                   and isinstance(_mi_cli.get("has_api_key"), bool))
+    except Exception:
+        _cli_ok = False
+    check("CLI model-info 不输出密钥片段（仅 has_api_key 布尔）", _cli_ok)
 
     print("[8] 存储与审计：任务可追溯（文件哈希/映射版本/结果）")
     from verifytool.storage import TaskStore
@@ -259,46 +360,222 @@ def main():
         check("每条记录字段都有 source/confidence",
               all(v.source == "rule" and v.confidence == 1.0
                   for r in ex.records for v in r.fields.values()))
-        check("invalid 值有 valid=False 标记（若有）",
-              all(v.valid in (True, False, None) for r in ex.records
-                  for v in r.fields.values()))
     else:
         print(f"  - 跳过 xlsx 端到端夹具（不存在）：{xlsx}")
 
-    print("[10] 模型兜底：只填补低置信字段，不覆盖确定性高置信结果")
-    from verifytool.extractors import model_extractor as me
-    base = Extraction(
-        path="x", kind="image", headers=["姓名", "账号", "金额"],
-        field_map={"name": "姓名", "account": "账号", "amount": "金额"},
-        records=[Record(row_no=1, fields={
-            "name": FieldValue(raw="张三", normalized="张三", source="mineru", confidence=1.0),
-            "account": FieldValue(raw="123", normalized="123", source="mineru",
-                                  confidence=0.4, valid=False),
-            "amount": FieldValue(raw="100", normalized="100", source="mineru",
-                                 confidence=1.0, valid=True),
-        }, source="mineru", confidence=0.8)], source="mineru")
-    model_ext = Extraction(
-        path="x", kind="model", headers=["姓名", "账号", "金额"],
-        field_map={"name": "姓名", "account": "账号", "amount": "金额"},
-        records=[Record(row_no=1, fields={
-            "name": FieldValue(raw="李四", normalized="李四", source="model", confidence=0.9),
-            "account": FieldValue(raw="6226090100262290", normalized="6226090100262290",
-                                  source="model", confidence=0.9, valid=True),
-            "amount": FieldValue(raw="999", normalized="999", source="model",
-                                 confidence=0.9, valid=True),
-        }, source="model", confidence=0.9)], source="model")
-    orig_extract = me.extract_with_model
-    me.extract_with_model = lambda *a, **k: model_ext
-    try:
-        patched = me.apply_model_fallback(base, "dummy.png", cfg, gateway=None)
-    finally:
-        me.extract_with_model = orig_extract
-    r0 = patched.records[0]
-    check("低置信字段被模型值填补（source=model）",
-          r0.fields["account"].raw == "6226090100262290" and
-          r0.fields["account"].source == "model")
-    check("高置信 name 不被模型覆盖", r0.fields["name"].raw == "张三")
-    check("高置信 amount 不被模型覆盖", r0.fields["amount"].raw == "100")
+    print("[10] Qwen 交叉校验字段语义 + qwen_only 过滤归一 + 复核触发")
+    from verifytool.document.review import (
+        align_qwen_records, crosscheck_ocr_with_qwen, filter_qwen_records,
+        qwen_review_reasons,
+    )
+    cfg = load_config()
+
+    rec_a = Record(row_no=1, page=1, source="ocr", fields={
+        "name": FieldValue(raw="张三", normalized="张三", source="ocr", confidence=0.85),
+        "account": FieldValue(raw="6226090100262290", normalized="6226090100262290",
+                              source="ocr", confidence=0.95, valid=True),
+        "amount": FieldValue(raw="100.00", normalized="100.00", source="ocr",
+                             confidence=0.82, valid=True),
+    }, raw_cols={"姓名": "张三", "账号": "6226090100262290", "金额": "100.00"})
+    st_a = crosscheck_ocr_with_qwen([rec_a], [_qrec("张三", "6226 0901 0026 2290", "100.0")], cfg)
+    check("一致 → confidence=max(conf,0.90)、source 保持 ocr、note Qwen 复核一致",
+          rec_a.fields["amount"].confidence == 0.90
+          and rec_a.fields["account"].confidence == 0.95
+          and rec_a.fields["name"].confidence == 0.90
+          and rec_a.fields["amount"].source == "ocr"
+          and any("Qwen 复核一致" in n for n in rec_a.fields["amount"].notes),
+          str(st_a))
+    rec_c = _rec("张三", "6226090100262290", "100.00", conf=0.9, source="ocr", page=1)
+    rec_c.fields["account"].confidence = 0.95
+    rec_c.fields["account"].valid = True
+    rec_c.fields["amount"].confidence = 0.82
+    rec_c.fields["amount"].valid = True
+    st_c = crosscheck_ocr_with_qwen([rec_c], [_qrec("张三", "6226090100262290", "200.00")],
+                                    cfg, always=False)
+    check("冲突（任何模式）→ 保留本地值、confidence 降 0.60、note 不一致",
+          rec_c.fields["amount"].raw == "100.00"
+          and rec_c.fields["amount"].source == "ocr"
+          and rec_c.fields["amount"].confidence == 0.60
+          and any("不一致" in n and "待确认" in n for n in rec_c.fields["amount"].notes)
+          and st_c["conflict"] == 1, str(st_c))
+
+    # 冲突降级字段即使两文件值一致也不静默通过（进入待确认）
+    rec_eq = _rec("张三", "6226090100262290", "100.00", conf=0.95, source="ocr", page=1)
+    rec_eq.fields["account"].valid = True
+    rec_eq.fields["amount"].valid = True
+    st_eq = crosscheck_ocr_with_qwen([rec_eq], [_qrec("张三", "6226090100262290", "200.00")], cfg)
+    res_eq = compare_extractions(
+        _ext([rec_eq], "ocr"),
+        _ext([_rec("张三", "6226090100262290", "100.00", conf=1.0, source="rule")], "rule"),
+        cfg=cfg, record_key=["account"])
+    it_eq = res_eq.items[0]
+    check("Qwen 冲突降级字段即使两文件值一致也判 pending（不静默通过）",
+          st_eq["conflict"] == 1 and it_eq.status == "pending"
+          and res_eq.summary["pending"] == 1 and res_eq.summary["ok"] == 0
+          and it_eq.diff_fields.get("amount", {}).get("low_confidence") is True
+          and "冲突" in it_eq.reason, f"{it_eq.status} {it_eq.reason[:80]}")
+
+    def _fill_case(always):
+        rec = Record(row_no=1, page=1, source="ocr", fields={
+            "name": FieldValue(raw="张三", normalized="张三", source="ocr", confidence=0.9),
+            "account": FieldValue(raw="123", normalized="123", source="ocr",
+                                  confidence=0.40, valid=False),
+            "amount": FieldValue(raw="", normalized="", source="ocr", confidence=0.0),
+        }, raw_cols={"姓名": "张三", "账号": "123", "金额": ""})
+        st = crosscheck_ocr_with_qwen(
+            [rec], [_qrec("张三", "6226090100262290", "100")], cfg, always=always,
+            base_headers=["姓名", "账号", "金额"],
+            base_field_map={"name": "姓名", "account": "账号", "amount": "金额"})
+        return rec, st
+
+    rec_f1, st_f1 = _fill_case(False)
+    check("本地非法/空 + Qwen 合法（非 always）→ 补齐 source=model、0.90、note Qwen 复核补充",
+          rec_f1.fields["account"].raw == "6226090100262290"
+          and rec_f1.fields["account"].source == "model"
+          and rec_f1.fields["account"].confidence == 0.90
+          and rec_f1.fields["account"].valid is True
+          and any("Qwen 复核补充" in n for n in rec_f1.fields["account"].notes)
+          and rec_f1.fields["amount"].source == "model"
+          and rec_f1.fields["amount"].confidence == 0.90
+          and rec_f1.raw_cols.get("账号") == "6226090100262290", str(st_f1))
+    rec_f2, st_f2 = _fill_case(True)
+    check("本地非法/空 + Qwen 合法（always 安全模式）→ 补齐 0.60",
+          rec_f2.fields["account"].confidence == 0.60
+          and rec_f2.fields["amount"].confidence == 0.60
+          and rec_f2.fields["account"].source == "model", str(st_f2))
+
+    def _missing_case(always, risky_pages):
+        rec = _rec("张三", "6226090100262290", "100", conf=0.95, source="ocr", page=1)
+        rec.fields["account"].valid = True
+        rec.fields["amount"].valid = True
+        st = crosscheck_ocr_with_qwen([rec], [], cfg, always=always,
+                                      risky_pages=risky_pages)
+        return rec, st
+
+    rec_m1, _ = _missing_case(True, [])
+    check("always + Qwen 无对应行 → 全部 ocr 字段降 0.60 + note 无法交叉校验",
+          all(rec_m1.fields[f].confidence == 0.60 for f in ("name", "account", "amount"))
+          and any("无法交叉校验" in n for n in rec_m1.fields["name"].notes))
+    rec_m2, _ = _missing_case(False, [1])
+    check("非 always + 风险页无对应行 → 降 0.60",
+          all(rec_m2.fields[f].confidence == 0.60 for f in ("name", "account", "amount")))
+    rec_m3, _ = _missing_case(False, [2])
+    check("非 always + 非风险页无对应行 → 保持原置信",
+          all(rec_m3.fields[f].confidence == 0.95 for f in ("name", "account", "amount")))
+
+    base_rows = [Record(row_no=1, page=1, source="ocr", confidence=0.95, fields={
+        "name": FieldValue(raw="张三", normalized="张三", source="ocr", confidence=0.95),
+        "account": FieldValue(raw="6226090100262290", normalized="6226090100262290",
+                              source="ocr", confidence=0.95, valid=True),
+        "amount": FieldValue(raw="100", normalized="100", source="ocr",
+                             confidence=0.95, valid=True),
+    }, raw_cols={"授课师资": "张三", "银行账号": "6226090100262290", "税后金额": "100"})]
+    q_rows = [
+        _qrec("姓名", "账号", "金额", page=1),
+        _qrec("合计", "", "100", page=1),
+        _qrec("张三", "6226090100262290", "100", page=1),
+        _qrec("李四", "6217000010033455851", "200", page=1),
+    ]
+    st_q = crosscheck_ocr_with_qwen(
+        base_rows, q_rows, cfg, always=True,
+        base_headers=["授课师资", "银行账号", "税后金额"],
+        base_field_map={"name": "授课师资", "account": "银行账号", "amount": "税后金额"})
+    appended = base_rows[1] if len(base_rows) > 1 else None
+    check("Qwen-only：表头行/合计行/已配对碰撞丢弃，仅真新增行追加为 0.60",
+          len(base_rows) == 2 and st_q["qwen_only"] == 1 and st_q["qwen_only_dropped"] == 2
+          and appended is not None and appended.source == "model"
+          and appended.fields["name"].confidence == 0.60
+          and appended.fields["amount"].confidence == 0.60
+          and any("仅 Qwen 识别到（本地 OCR 未识别）" in n
+                  for n in appended.fields["name"].notes)
+          and appended.raw_cols.get("授课师资") == "李四"
+          and appended.raw_cols.get("银行账号") == "6217000010033455851"
+          and appended.raw_cols.get("税后金额") == "200", str(st_q))
+    base_c = [_rec("张三", "6226090100262290", "100", conf=0.95, source="ocr", page=1)]
+    st_dup = crosscheck_ocr_with_qwen(base_c, [
+        _qrec("张三", "6226090100262290", "100", page=1),
+        _qrec("张三", "6226090100262290", "100", page=1),
+    ], cfg)
+    check("Qwen 重复行与已配对 OCR 行碰撞 → 不追加",
+          st_dup["qwen_only"] == 0 and st_dup["qwen_only_dropped"] >= 1
+          and len(base_c) == 1, str(st_dup))
+    q_seq = _qrec("赵六", "6217003320055528478", "900", page=1)
+    q_seq.fields["seq"] = FieldValue(raw="1", normalized="1", source="model",
+                                     confidence=0.90, valid=None)
+    q_seq.raw_cols = {"序号": "1", "姓名": "赵六", "账号": "6217003320055528478",
+                      "金额": "900"}
+    q_seq.meta = {"qwen_field_map": {"seq": "序号", "name": "姓名", "account": "账号",
+                                     "amount": "金额"}}
+    base_seq = [_rec("张三", "6226090100262290", "100", conf=0.95, source="ocr", page=1)]
+    st_seq = crosscheck_ocr_with_qwen(
+        base_seq, [q_seq], cfg,
+        base_headers=["序号", "姓名", "账号", "金额"],
+        base_field_map={"seq": "序号", "name": "姓名", "account": "账号", "amount": "金额"})
+    app_seq = base_seq[1] if len(base_seq) > 1 else None
+    check("Qwen-only 行的 seq 字段同样降级 0.60 + note，raw_cols 序号归位",
+          app_seq is not None and app_seq.fields["seq"].source == "model"
+          and app_seq.fields["seq"].confidence == 0.60
+          and app_seq.fields["seq"].raw == "1"
+          and any("仅 Qwen 识别到" in n for n in app_seq.fields["seq"].notes)
+          and app_seq.raw_cols.get("序号") == "1"
+          and app_seq.raw_cols.get("姓名") == "赵六", str(st_seq))
+    hdr_rows = filter_qwen_records([
+        _qrec("小计", "6226090100262290", "100", page=1),
+        _qrec("姓名", "账号", "金额", page=1),
+        _qrec("张三", "6226090100262290", "100", page=1),
+    ], ["姓名", "账号", "金额"], cfg)
+    check("filter_qwen_records 丢弃合计行与表头行",
+          len(hdr_rows) == 1 and hdr_rows[0].fields["name"].raw == "张三",
+          str(len(hdr_rows)))
+
+    # qwen_review_reasons 全分支
+    def _ocr_base(records=None, diag=None, source="ocr"):
+        return Extraction(path="x", kind="image", headers=["姓名", "账号", "金额"],
+                          field_map={"name": "姓名", "account": "账号", "amount": "金额"},
+                          records=records if records is not None else [],
+                          source=source, diagnostics=diag or {})
+
+    clean_rec = _rec("张三", "6226090100262290", "100", conf=0.95, source="ocr", page=1)
+    clean_diag = {"pages": [{"page": 1, "source": "ocr", "rows": 1, "header_fields": 3}],
+                  "no_grid_pages": [], "no_header_pages": [], "column_risk_pages": [],
+                  "failed_pages": []}
+    clean = _ocr_base([clean_rec], clean_diag)
+    check("干净本地 OCR 结果默认不触发 Qwen 复核", qwen_review_reasons(clean, cfg) == [])
+    text_ext = _ocr_base([_rec(source="text", conf=1.0)],
+                         {"pages": [{"page": 1, "source": "text", "rows": 1}]},
+                         source="text")
+    cfg_always = load_config({"ocr": {"always_crosscheck": True}})
+    check("纯文本层 extraction 即使 always 也返回 []",
+          qwen_review_reasons(text_ext, cfg_always) == []
+          and qwen_review_reasons(text_ext, cfg) == [])
+    check("always 且 model.enabled=false 仍返回 always_crosscheck",
+          qwen_review_reasons(clean, load_config({
+              "model": {"enabled": False}, "ocr": {"always_crosscheck": True}}))
+          == ["always_crosscheck"])
+    check("非 always 且 model 禁用 → []",
+          qwen_review_reasons(clean, load_config({"model": {"enabled": False}})) == [])
+    check("非 always 且 auto_fallback=false → []",
+          qwen_review_reasons(clean, load_config({"model": {"auto_fallback": False}})) == [])
+    low_ext = _ocr_base([
+        _rec("张三", "6226090100262290", "100", conf=0.70, source="ocr", page=1),
+        _rec("李四", "6217000010033455851", "200", conf=0.95, source="ocr", page=1),
+    ])
+    check("low_confidence 触发（低置信记录占比 ≥ review_low_ratio）",
+          "low_confidence" in qwen_review_reasons(low_ext, cfg))
+    r_nr = qwen_review_reasons(_ocr_base([], {"no_grid_pages": [1]}), cfg)
+    check("no_records / no_grid 触发", "no_records" in r_nr and "no_grid" in r_nr, str(r_nr))
+    check("no_header 触发",
+          "no_header" in qwen_review_reasons(_ocr_base([clean_rec], {"no_header_pages": [1]}), cfg))
+    check("column_risk 触发",
+          "column_risk" in qwen_review_reasons(
+              _ocr_base([clean_rec], {"column_risk_pages": [1]}), cfg))
+    check("failed_segment 触发",
+          "failed_segment" in qwen_review_reasons(
+              _ocr_base([clean_rec], {"failed_pages": [1]}), cfg))
+    check("风险复核开关可配置（review_on_no_grid=false 不触发 no_grid）",
+          "no_grid" not in qwen_review_reasons(
+              _ocr_base([clean_rec], {"no_grid_pages": [1]}),
+              load_config({"ocr": {"review_on_no_grid": False}})))
 
     print("[11] 文件1 主体口径：unmatched / 姓名兜底配对 / 文件2 多余行")
     def _rec_r(name, account, amount, row):
@@ -443,45 +720,324 @@ def main():
           t_md["format"] == "markdown" and t_md["headers"] == ["姓名", "账号", "金额"]
           and len(t_md["rows"]) == 2 and t_md["rows"][1][0] == "李四", str(t_md))
 
-    print("[15] MinerU 纯文本交叉校验（含相邻列粘连消解 / 冲突降级）")
-    from verifytool.document.extract import _crosscheck_records
-    cfg = load_config()
-    rec = Record(row_no=1, fields={
-        "name": FieldValue(raw="霍召军", normalized="霍召军", source="model",
-                           confidence=0.9, valid=None),
-        "account": FieldValue(raw="6222030406000669793", normalized="6222030406000669793",
-                              source="model", confidence=0.9, valid=True),
-        "amount": FieldValue(raw="8300.00", normalized="8300.00", source="model",
-                             confidence=0.9, valid=True),
-    }, source="model", raw_cols={"序号": "1", "交易笔数": "1", "收款方户名": "霍召军",
-                                 "收款方账号": "6222030406000669793", "交易金额": "8300.00"})
-    lines = ["序号预填单号收款方账号收款方户名交易笔数交易金额",
-             "□1ZJZF2026121600186500622203040600669793霍召军18300.002026-12-1711:46:09"]
-    st = _crosscheck_records([rec], lines, cfg)
-    check("粘连金额 1+8300.00 被识别为 merged 并确认",
-          st["merged"] == 1 and rec.fields["amount"].source == "mineru"
-          and rec.fields["amount"].confidence == 0.90
-          and any("粘连" in n for n in rec.fields["amount"].notes), str(st))
-    rec2 = Record(row_no=1, fields={
-        "name": FieldValue(raw="张瑞新", normalized="张瑞新", source="model",
-                           confidence=0.9, valid=None),
-        "account": FieldValue(raw="6217000120020814541", normalized="6217000120020814541",
-                              source="model", confidence=0.9, valid=True),
-        "amount": FieldValue(raw="7700.00", normalized="7700.00", source="model",
-                             confidence=0.9, valid=True),
-    }, source="model", raw_cols={"序号": "14", "交易笔数": "1", "收款方户名": "张瑞新",
-                                 "收款方账号": "6217000120020814541", "交易金额": "7700.00"})
-    lines2 = ["□14ZJZF20261216001864876217000120020814541张建新17700.002026-12-1711:46:02"]
-    st2 = _crosscheck_records([rec2], lines2, cfg)
-    check("姓名冲突 → 降级 0.60（待确认），不直接判差异",
-          st2["downgraded"] >= 1 and rec2.fields["name"].confidence == 0.60
-          and rec2.fields["name"].source == "model"
-          and rec2.fields["amount"].confidence == 0.90, str(st2))
-    st3 = _crosscheck_records([rec], [], cfg)
-    check("MinerU 无文本时不改动 Qwen 结果", st3["checked"] == 0
-          and rec.fields["name"].confidence == 0.90)
+    print("[15] 本地 OCR 页编号统一 / 独立诊断 / 风险标记 / 复核单元映射")
+    from verifytool.ocr import extract as ox
+    from verifytool.document.review import render_review_units
+    orig_crop = ox.ocr_crop_scored
+    orig_getcrop = ox.get_crop_engine
+    try:
+        crop_vals = {"v": [("张三", 0.92), ("张二", 0.81)]}
 
-    print("[16] 双模型 HTTP 网关（mineru/agent、max_completion_tokens 回退、SSE）")
+        def _fake_crop_seq(engine, img, x0, x1, y0, y1, scale=1):
+            return crop_vals["v"][0 if scale == 2 else 1]
+
+        ox.ocr_crop_scored = _fake_crop_seq
+        t1, sc1, amb1 = ox._refine_cell_scored(
+            None, None, 0, 100, (0, 40), "张三丰", 0.7, "name", cfg)
+        crop_vals["v"] = [("张三", 0.92), ("张三", 0.88)]
+        t2, sc2, amb2 = ox._refine_cell_scored(
+            None, None, 0, 100, (0, 40), "张三", 0.7, "name", cfg)
+        check("_refine_cell_scored 歧义标记（三候选互不相同=True / 一致=False）",
+              amb1 is True and t1 == "张三" and sc1 == 0.92
+              and amb2 is False and t2 == "张三" and sc2 == 0.92,
+              f"{t1},{sc1},{amb1} / {t2},{sc2},{amb2}")
+    finally:
+        ox.ocr_crop_scored = orig_crop
+        ox.get_crop_engine = orig_getcrop
+
+    try:
+        def _fake_crop_cols(engine, img, x0, x1, y0, y1, scale=1):
+            cx = (x0 + x1) / 2
+            if cx < 100:
+                return ("张三", 0.92) if scale == 2 else ("张二", 0.80)
+            if cx < 200:
+                return ("6226090100262290", 0.95)
+            return ("abc", 0.90)
+
+        ox.get_crop_engine = lambda: None
+        ox.ocr_crop_scored = _fake_crop_cols
+        bands = [(0, 40), (40, 80)]
+        intervals = [(0, 100), (100, 200), (200, 300)]
+        columns = [{"idx": 0, "interval": (0, 100), "header": "姓名"},
+                   {"idx": 1, "interval": (100, 200), "header": "账号"},
+                   {"idx": 2, "interval": (200, 300), "header": "金额"}]
+        field_col = {"name": 0, "account": 1, "amount": 2}
+        items = [
+            {"x0": 5, "x1": 60, "y0": 5, "y1": 30, "cx": 32, "cy": 18,
+             "text": "张三丰", "score": 0.70},
+            {"x0": 110, "x1": 190, "y0": 5, "y1": 30, "cx": 150, "cy": 18,
+             "text": "6226090100262290", "score": 0.95},
+            {"x0": 210, "x1": 260, "y0": 5, "y1": 30, "cx": 235, "cy": 18,
+             "text": "abc", "score": 0.90},
+            {"x0": 40, "x1": 260, "y0": 8, "y1": 28, "cx": 150, "cy": 22,
+             "text": "", "score": 0.50},
+        ]
+        diag_sr = ox._new_scan_diag()
+        rows_sr, _total_sr, _cols_sr, _fcol_sr = ox._scan_rows(
+            1, 1, None, bands, intervals, columns, field_col, items, 0, cfg, diag_sr)
+        check("_scan_rows 统计 rows/invalid_fields/ambiguous_cells/cross_column_items",
+              diag_sr["rows"] == 1 and diag_sr["invalid_fields"] == 1
+              and diag_sr["ambiguous_cells"] == 1 and diag_sr["cross_column_items"] == 1
+              and rows_sr[0].fields["amount"].valid is False
+              and rows_sr[0].meta.get("seg") == 1,
+              str({k: diag_sr[k] for k in ("rows", "invalid_fields",
+                                           "ambiguous_cells", "cross_column_items")}))
+    finally:
+        ox.get_crop_engine = orig_getcrop
+        ox.ocr_crop_scored = orig_crop
+
+    # 混合 PDF：文本页 page=1 + 扫描页 page=2（页内 2 段）→ 页编号统一、diag 不重复累计
+    import pymupdf
+    tmp_pdf = tempfile.mkdtemp(prefix="verifytool_pdf_")
+    mixed_pdf = os.path.join(tmp_pdf, "mixed.pdf")
+    d_pdf = pymupdf.open()
+    p1 = d_pdf.new_page(width=300, height=400)
+    p1.insert_text((20, 40), "Mixed PDF page one text layer content " * 3)
+    d_pdf.new_page(width=300, height=400)
+    d_pdf.save(mixed_pdf)
+    d_pdf.close()
+    text_pdf = os.path.join(tmp_pdf, "text_only.pdf")
+    d_txt = pymupdf.open()
+    pt = d_txt.new_page(width=300, height=400)
+    pt.insert_text((20, 40), "Text only PDF page content " * 3)
+    d_txt.save(text_pdf)
+    d_txt.close()
+
+    saved_ox = (ox.render_page, ox.split_long_image, ox._extract_text_page,
+                ox._extract_scan_image, ox.imread_unicode)
+    mode = {"image": False}
+
+    def _fake_render(page, dpi=300):
+        return np.zeros((80, 100, 3), dtype=np.uint8)
+
+    def _fake_split(img, cfg=None):
+        return [
+            {"img": np.zeros((40, 100, 3), dtype=np.uint8), "y0": 0, "y1": 40,
+             "blank_cut": True},
+            {"img": np.zeros((40, 100, 3), dtype=np.uint8), "y0": 40, "y1": 80,
+             "blank_cut": True},
+        ]
+
+    _cols3 = [{"idx": 0, "interval": (0, 100), "header": "姓名"},
+              {"idx": 1, "interval": (100, 200), "header": "账号"},
+              {"idx": 2, "interval": (200, 300), "header": "金额"}]
+    _fcol3 = {"name": 0, "account": 1, "amount": 2}
+
+    def _fake_text_page(pno, plumber_page, cfg, prior=None, diag=None):
+        if diag is not None:
+            diag["rows"] = 1
+        rec = Record(row_no=0, page=pno + 1, source="text", confidence=1.0, fields={
+            "name": FieldValue(raw="文本人", normalized="文本人", source="text",
+                               confidence=1.0),
+            "account": FieldValue(raw="6226090100262290", normalized="6226090100262290",
+                                  source="text", confidence=1.0, valid=True),
+            "amount": FieldValue(raw="100", normalized="100", source="text",
+                                 confidence=1.0, valid=True),
+        }, raw_cols={"姓名": "文本人", "账号": "6226090100262290", "金额": "100"},
+            meta={"y": 0})
+        return [rec], None, list(_cols3), dict(_fcol3)
+
+    def _fake_scan(img, page, cfg, prior=None, diag=None, progress=None, seg=1):
+        second = (seg >= 2) or (mode["image"] and page == 2)
+        if diag is not None:
+            diag["rows"] = diag.get("rows", 0) + 1
+            if second:
+                diag["used_prior_columns"] = True
+                diag["dropped_rows"] = diag.get("dropped_rows", 0) + 1
+            else:
+                diag["header_fields"] = 3
+        name = "扫描乙" if second else "扫描甲"
+        amt = "102" if second else "101"
+        rec = Record(row_no=0, page=page, source="ocr", confidence=0.96, fields={
+            "name": FieldValue(raw=name, normalized=name, source="ocr", confidence=0.96),
+            "account": FieldValue(raw="6226090100262290", normalized="6226090100262290",
+                                  source="ocr", confidence=0.96, valid=True),
+            "amount": FieldValue(raw=amt, normalized=amt, source="ocr",
+                                 confidence=0.96, valid=True),
+        }, raw_cols={"姓名": name, "账号": "6226090100262290", "金额": amt},
+            meta={"y": 0, "seg": seg})
+        return [rec], None, list(_cols3), dict(_fcol3)
+
+    try:
+        ox.render_page = _fake_render
+        ox.split_long_image = _fake_split
+        ox._extract_text_page = _fake_text_page
+        ox._extract_scan_image = _fake_scan
+        mode["image"] = False
+        ext_mix = ox.extract_pdf(mixed_pdf, dpi=300, cfg=cfg)
+        recs_mix = ext_mix.records
+        pg = ext_mix.diagnostics["pages"]
+        p2 = next((d for d in pg if d["page"] == 2), {})
+        check("混合 PDF：文本页 page=1、扫描页 page=2（两段同页不冲突）",
+              len(recs_mix) == 3
+              and recs_mix[0].page == 1 and recs_mix[0].source == "text"
+              and recs_mix[1].page == 2 and recs_mix[2].page == 2
+              and recs_mix[1].meta.get("seg") == 1 and recs_mix[2].meta.get("seg") == 2
+              and recs_mix[2].meta.get("y") == 40,
+              str([(r.page, r.source, r.meta.get("seg"), r.meta.get("y")) for r in recs_mix]))
+        check("多段页 diag 按页合并（rows=2 不重复累计、dropped 求和、segments 保留）",
+              len(pg) == 2 and p2.get("source") == "ocr"
+              and p2.get("rows") == 2 and p2.get("dropped_rows") == 1
+              and len(p2.get("segments") or []) == 2
+              and p2["segments"][1]["seg"] == 2
+              and p2["segments"][0]["y0"] == 0 and p2["segments"][0]["y1"] == 40
+              and ext_mix.diagnostics["no_header_pages"] == [2]
+              and ext_mix.diagnostics["failed_pages"] == []
+              and ext_mix.source == "ocr" and ext_mix.pages == 2,
+              str({k: p2.get(k) for k in ("rows", "dropped_rows", "segments",
+                                           "used_prior_columns", "header_fields")}))
+        check("文本层页显式 source=text 且不计算风险键；units 含文本页与扫描段",
+              pg[0].get("source") == "text"
+              and "header_fields" not in pg[0] and "no_grid" not in pg[0]
+              and ext_mix.diagnostics["units"] == [
+                  {"page": 1, "seg": 1, "y0": None, "y1": None, "source": "text"},
+                  {"page": 2, "seg": 1, "y0": 0, "y1": 40, "source": "ocr"},
+                  {"page": 2, "seg": 2, "y0": 40, "y1": 80, "source": "ocr"}],
+              str(ext_mix.diagnostics["units"]))
+
+        # 纯文本层 PDF → source=text
+        ext_txt = ox.extract_pdf(text_pdf, dpi=300, cfg=cfg)
+        check("纯文本层 PDF → source=text 且无风险页",
+              ext_txt.source == "text" and ext_txt.records[0].page == 1
+              and ext_txt.diagnostics["no_grid_pages"] == []
+              and ext_txt.diagnostics["no_header_pages"] == []
+              and ext_txt.diagnostics["column_risk_pages"] == []
+              and ext_txt.diagnostics.get("risk_flags") == {},
+              str(ext_txt.diagnostics.get("risk_flags")))
+
+        # 独立图片多段：page=段序号（1 起），每段一条 page diag / unit
+        img_path = os.path.join(tmp_pdf, "tall.png")
+        Image.new("RGB", (100, 80), "white").save(img_path)
+        ox.imread_unicode = lambda p: np.zeros((80, 100, 3), dtype=np.uint8)
+        ox.split_long_image = _fake_split
+        mode["image"] = True
+        ext_img = ox.extract_pdf(img_path, dpi=300, cfg=cfg)
+        check("图片多段：page=段序号、meta.seg=1、每段一条 pages/units 记录",
+              ext_img.pages == 2 and ext_img.source == "ocr"
+              and [r.page for r in ext_img.records] == [1, 2]
+              and all(r.meta.get("seg") == 1 for r in ext_img.records)
+              and ext_img.records[1].meta.get("y") == 40
+              and len(ext_img.diagnostics["pages"]) == 2
+              and ext_img.diagnostics["units"] == [
+                  {"page": 1, "seg": 1, "y0": 0, "y1": 40, "source": "ocr"},
+                  {"page": 2, "seg": 1, "y0": 40, "y1": 80, "source": "ocr"}]
+              and ext_img.diagnostics["no_header_pages"] == [2],
+              str([(r.page, r.meta) for r in ext_img.records]))
+
+        # 扫描段失败：记录 errors + failed_pages，其余段继续
+        def _fake_scan_fail(img, page, cfg, prior=None, diag=None, progress=None, seg=1):
+            if page == 2:
+                raise ValueError("模拟第2段识别失败")
+            return _fake_scan(img, page, cfg, prior=prior, diag=diag,
+                              progress=progress, seg=seg)
+
+        ox._extract_scan_image = _fake_scan_fail
+        ext_fail = ox.extract_pdf(img_path, dpi=300, cfg=cfg)
+        check("扫描段失败：errors/failed_pages 记录且其余段继续",
+              ext_fail.diagnostics["failed_pages"] == [2]
+              and bool(ext_fail.diagnostics["errors"])
+              and len(ext_fail.records) == 1 and ext_fail.records[0].page == 1
+              and len(ext_fail.diagnostics["pages"]) == 2
+              and ext_fail.diagnostics["pages"][1]["rows"] == 0,
+              str(ext_fail.diagnostics.get("errors")))
+        ox._extract_scan_image = _fake_scan
+
+        # 零行扫描段（terminated）同样进入 failed_pages/errors 与风险标记（不再静默丢页）
+        def _fake_scan_zero(img, page, cfg, prior=None, diag=None, progress=None, seg=1):
+            if page == 2:
+                if diag is not None:
+                    diag["terminated"] = "本页未分出任何行（无表格线且行聚类失败）"
+                return [], None, [], None
+            return _fake_scan(img, page, cfg, prior=prior, diag=diag,
+                              progress=progress, seg=seg)
+
+        ox._extract_scan_image = _fake_scan_zero
+        ext_zero = ox.extract_pdf(img_path, dpi=300, cfg=cfg)
+        from verifytool.matching.sanity import check_all as _sanity_check_all
+        sanity_zero = _sanity_check_all(extract_diags1=[ext_zero.diagnostics])
+        check("零行扫描段记入 failed_pages/errors 并带 failed 风险标记与自检告警",
+              ext_zero.diagnostics["failed_pages"] == [2]
+              and any("未分出任何行" in e for e in ext_zero.diagnostics["errors"])
+              and "failed" in (ext_zero.diagnostics.get("risk_flags") or {}).get(2, [])
+              and ext_zero.diagnostics["pages"][1].get("terminated")
+              and any(lv == "warn" and "识别失败" in tx for lv, tx in sanity_zero),
+              str(ext_zero.diagnostics.get("risk_flags")))
+        ox._extract_scan_image = _fake_scan
+
+        # 混合 PDF：文本页存活 + 扫描页失败 → 仍触发 failed_segment 复核并可经 Qwen 补齐
+        def _fake_scan_raise(img, page, cfg, prior=None, diag=None, progress=None, seg=1):
+            raise ValueError("模拟扫描页解析失败")
+
+        ox._extract_scan_image = _fake_scan_raise
+        ext_mix_fail = ox.extract_pdf(mixed_pdf, dpi=300, cfg=cfg)
+        reasons_mf = qwen_review_reasons(ext_mix_fail, cfg)
+        check("混合 PDF 文本页存活+扫描页失败仍触发 failed_segment 复核",
+              ext_mix_fail.source == "text"
+              and ext_mix_fail.diagnostics["failed_pages"] == [2]
+              and "failed_segment" in reasons_mf
+              and any(u.get("source") == "ocr" and u.get("page") == 2
+                      for u in ext_mix_fail.diagnostics["units"]),
+              str(reasons_mf))
+        import verifytool.document.review as rv_mod
+        orig_render_ru = rv_mod.render_review_units
+
+        class _GWRecover:
+            def complete(self, messages, **kw):
+                return {"content": json.dumps({
+                    "headers": ["姓名", "账号", "金额"],
+                    "rows": [["扫描人", "6217000010033455851", "300"]],
+                }, ensure_ascii=False),
+                    "finish_reason": "stop", "usage": {}, "model": "Qwen-Fake",
+                    "elapsed": 0.01}
+
+        rv_mod.render_review_units = lambda *a, **k: [
+            {"img": Image.new("RGB", (200, 100), "white"), "page": 2, "seg": 1,
+             "y0": 0, "y1": 100}]
+        try:
+            rev_mf = rv_mod.review_extraction(ext_mix_fail, mixed_pdf, cfg, _GWRecover(),
+                                              reasons=reasons_mf)
+        finally:
+            rv_mod.render_review_units = orig_render_ru
+        check("混合 PDF 扫描页失败经 Qwen 复核补齐为 Qwen-only 0.60 行并重排 row_no",
+              len(rev_mf.records) == 2
+              and rev_mf.records[0].row_no == 1 and rev_mf.records[0].source == "text"
+              and rev_mf.records[1].fields["name"].raw == "扫描人"
+              and rev_mf.records[1].source == "model"
+              and rev_mf.records[1].fields["name"].confidence == 0.60
+              and rev_mf.records[1].row_no == 2
+              and any("仅 Qwen 识别到" in n for n in rev_mf.records[1].fields["name"].notes)
+              and rev_mf.diagnostics.get("qwen_review", {}).get("available") is True,
+              str([(r.row_no, r.fields["name"].raw, r.source) for r in rev_mf.records]))
+        ox._extract_scan_image = _fake_scan
+
+        from verifytool.document.review import _norm_y_overlap
+        check("复核单元 y 映射两侧各自按自身高度归一（缩放尺寸不一致仍可对齐）",
+              _norm_y_overlap(50, 100, 200, 400, 100, 400) == 0.5
+              and _norm_y_overlap(0, 50, 0, 200, 100, 400) == 0.5
+              and _norm_y_overlap(50, 100, 0, 200, 100, 400) == 0.0,
+              str(_norm_y_overlap(50, 100, 200, 400, 100, 400)))
+
+        # render_review_units：图片按 y 映射到 OCR page/seg；PDF 跳过文本页
+        map_img = os.path.join(tmp_pdf, "map.png")
+        Image.new("RGB", (400, 200), "white").save(map_img)
+        ru_img = render_review_units(
+            map_img, 300, cfg,
+            ocr_units=[{"page": 5, "seg": 2, "y0": 0, "y1": 200, "source": "ocr"}])
+        check("render_review_units 图片单元按 y 重叠映射到 OCR page/seg",
+              len(ru_img) == 1 and ru_img[0]["page"] == 5 and ru_img[0]["seg"] == 2,
+              str([(u["page"], u["seg"], u["y0"], u["y1"]) for u in ru_img]))
+        ru_pdf = render_review_units(
+            mixed_pdf, 72, cfg,
+            ocr_units=[{"page": 2, "seg": 1, "y0": 0, "y1": 400, "source": "ocr"},
+                       {"page": 1, "seg": 1, "y0": None, "y1": None, "source": "text"}])
+        check("render_review_units PDF 跳过文本页并映射扫描页 OCR 单元",
+              len(ru_pdf) >= 1 and all(u["page"] == 2 and u["seg"] == 1 for u in ru_pdf),
+              str([(u["page"], u["seg"], u["y0"], u["y1"]) for u in ru_pdf]))
+    finally:
+        (ox.render_page, ox.split_long_image, ox._extract_text_page,
+         ox._extract_scan_image, ox.imread_unicode) = saved_ox
+
+    print("[16] 单 Qwen HTTP 网关（agent_model、max_tokens、SSE）")
     from verifytool.model.http_gateway import HttpGateway
     state = {"bodies": [], "sse": False}
 
@@ -509,16 +1065,6 @@ def main():
                 self.end_headers()
                 self.wfile.write(data)
                 return
-            if "max_completion_tokens" in body:
-                data = json.dumps({"error": {
-                    "message": "unsupported parameter: max_completion_tokens",
-                    "code": "unsupported_parameter"}}).encode("utf-8")
-                self.send_response(400)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-                return
             data = json.dumps({
                 "model": body["model"],
                 "choices": [{"message": {"content": "ok:" + body["model"]},
@@ -537,23 +1083,23 @@ def main():
     th.start()
     try:
         gw = HttpGateway(base_url=f"http://127.0.0.1:{port}/v1/chat/completions",
-                         api_key="unit-test-key", mineru_model="MinerU-Test",
-                         agent_model="Qwen-Test", timeout=10, max_retries=1, max_tokens=64)
+                         api_key="unit-test-key", agent_model="Qwen-Test",
+                         timeout=10, max_retries=1, max_tokens=64)
         msgs = [{"role": "user", "content": "hi"}]
-        r_min = gw.complete(msgs, target="mineru", max_tokens=128)
-        check("target=mineru 使用 mineru_model 且 max_completion_tokens 400 后回退 max_tokens",
-              r_min["content"] == "ok:MinerU-Test" and
-              state["bodies"][0].get("model") == "MinerU-Test" and
-              "max_completion_tokens" in state["bodies"][0] and
-              state["bodies"][1].get("model") == "MinerU-Test" and
-              "max_tokens" in state["bodies"][1] and
-              "max_completion_tokens" not in state["bodies"][1],
-              str([b.get("model") for b in state["bodies"]]))
         r_ag = gw.complete(msgs, target="agent", max_tokens=128)
-        check("target=agent 使用 agent_model 且带 max_tokens",
-              r_ag["content"] == "ok:Qwen-Test" and
-              state["bodies"][-1].get("model") == "Qwen-Test" and
-              "max_tokens" in state["bodies"][-1], str(state["bodies"][-1]))
+        check("target=agent 使用 agent_model 且 payload 只有 max_tokens",
+              r_ag["content"] == "ok:Qwen-Test"
+              and state["bodies"][-1].get("model") == "Qwen-Test"
+              and state["bodies"][-1].get("max_tokens") == 128
+              and "max_completion_tokens" not in state["bodies"][-1],
+              str(list(state["bodies"][-1].keys())))
+        r_old = gw.complete(msgs, target="legacy-target", max_tokens=99)
+        check("任意 target 兼容 → 仍用 agent_model + max_tokens",
+              r_old["content"] == "ok:Qwen-Test" and r_old.get("target") == "agent"
+              and state["bodies"][-1].get("model") == "Qwen-Test"
+              and state["bodies"][-1].get("max_tokens") == 99
+              and "max_completion_tokens" not in state["bodies"][-1],
+              str(state["bodies"][-1].get("model")))
         state["sse"] = True
         r_sse = gw.complete(msgs, target="agent", max_tokens=128)
         check("SSE 流式响应汇总 content/finish_reason/usage",
@@ -564,81 +1110,380 @@ def main():
         srv.shutdown()
         srv.server_close()
 
-    print("[17] 文档解析流水线（假网关：MinerU 文本 + Qwen 结构化 → 交叉校验）")
-    class FakeDualGW:
-        def __init__(self, agent_content, mineru_content, mineru_finish="stop"):
-            self.agent_content = agent_content
-            self.mineru_content = mineru_content
-            self.mineru_finish = mineru_finish
-            self.targets = []
+    print("[17] 本地 OCR + Qwen 复核/兜底流水线（假 OCR 抽取器 + 假 Qwen 网关）")
+    from verifytool.extractors import model_extractor as me
+    from verifytool.document.review import read_qwen_units
+
+    class FakeQwenGW:
+        def __init__(self, rows_json, fail=False):
+            self.rows_json = rows_json
+            self.fail = fail
+            self.calls = []
 
         def complete(self, messages, **kw):
-            target = kw.get("target") or "agent"
-            self.targets.append(target)
-            if target == "mineru":
-                return {"content": self.mineru_content, "finish_reason": self.mineru_finish,
-                        "usage": {"total_tokens": 20}, "model": "MinerU-Fake",
-                        "elapsed": 0.01}
-            return {"content": self.agent_content, "finish_reason": "stop",
-                    "usage": {"total_tokens": 30}, "model": "Qwen-Fake", "elapsed": 0.01}
+            self.calls.append((messages, kw))
+            if self.fail:
+                raise RuntimeError("connection refused")
+            return {"content": self.rows_json, "finish_reason": "stop",
+                    "usage": {"total_tokens": 30}, "model": "Qwen-Fake",
+                    "elapsed": 0.01}
 
-    agent_json = json.dumps({
-        "headers": ["序号", "收款方户名", "收款方账号", "交易笔数", "交易金额"],
-        "rows": [
-            ["1", "霍召军", "6222030406000669793", "1", "8300.00"],
-            ["2", "张宝", "6217000120021944541", "1", "2400.00"],
-        ],
-    }, ensure_ascii=False)
-    mineru_text = (
-        "序号收款方账号收款方户名交易笔数交易金额\n"
-        "□1ZJZF2026121600186500622203040600669793霍召军18300.002026-12-1711:46:09\n"
-        "□2ZJZF20261216001864896217000120021944541张宝12400.002026-12-1711:46:08\n")
-    tmp3 = tempfile.mkdtemp(prefix="verifytool_img_")
-    img_path = os.path.join(tmp3, "table.png")
-    Image.new("RGB", (900, 500), "white").save(img_path)
-    service.clear_extract_cache()
-    gw = FakeDualGW(agent_json, mineru_text)
-    ext_p = service.extract_file(img_path, gateway=gw)
-    check("流水线调用 mineru 与 agent 两个 target",
-          "mineru" in gw.targets and "agent" in gw.targets, str(gw.targets))
-    check("流水线输出 source=mineru、2 条记录、字段映射正确",
-          ext_p.source == "mineru" and len(ext_p.records) == 2 and
-          ext_p.field_map.get("name") == "收款方户名" and
-          ext_p.field_map.get("account") == "收款方账号" and
-          ext_p.field_map.get("amount") == "交易金额", str(ext_p.field_map))
-    r_h, r_z = ext_p.records[0], ext_p.records[1]
-    check("粘连金额被拆分消解（霍召军 8300.00 / 张宝 2400.00 而非 12400.00）",
-          r_h.fields["amount"].raw == "8300.00" and
-          r_z.fields["amount"].raw == "2400.00" and
-          r_h.fields["amount"].source == "mineru" and
-          r_h.fields["amount"].confidence == 0.90,
-          f"{r_h.fields['amount'].raw} / {r_z.fields['amount'].raw}")
-    check("字段值通过确定性校验", r_z.fields["account"].valid is True and
-          r_z.fields["amount"].valid is True and r_z.fields["name"].valid is None)
+    class SeqGW:
+        def __init__(self, outputs):
+            self.outputs = list(outputs)
+            self.calls = []
 
-    # 缓存命中：第二次不再调用模型；篡改副本不污染缓存
-    n_before = len(gw.targets)
-    ext_p2 = service.extract_file(img_path, gateway=gw)
-    check("同图第二次提取命中缓存（不再调模型）",
-          len(gw.targets) == n_before and ext_p2.records[1].fields["amount"].raw == "2400.00")
-    ext_p2.records[0].fields["name"].raw = "被篡改"
-    ext_p3 = service.extract_file(img_path, gateway=gw)
-    check("流水线缓存返回深拷贝", ext_p3.records[0].fields["name"].raw == "霍召军")
-
-    # Qwen 失败 + MinerU 失败 → 具体可操作报错
-    class DeadGW:
         def complete(self, messages, **kw):
-            raise RuntimeError("connection refused")
+            self.calls.append((messages, kw))
+            out = self.outputs[min(len(self.calls) - 1, len(self.outputs) - 1)]
+            if isinstance(out, Exception):
+                raise out
+            return {"content": out, "finish_reason": "stop",
+                    "usage": {"total_tokens": 10}, "model": "Qwen-Seq",
+                    "elapsed": 0.01}
 
-    service.clear_extract_cache()
-    err_msg = ""
+    def _qjson(rows, headers=("姓名", "账号", "金额")):
+        return json.dumps({"headers": list(headers), "rows": rows}, ensure_ascii=False)
+
+    # read_qwen_units：split 重试 + 跨段重叠去重 + 首段不带表头提示
+    img_big = Image.new("RGB", (400, 400), "white")
+    gw_split = SeqGW([
+        RuntimeError("first attempt failed"),
+        _qjson([["张三", "6226090100262290", "100"]]),
+        _qjson([["李四", "6217000010033455851", "200"]]),
+    ])
+    qres_split = read_qwen_units(
+        gw_split, [{"img": img_big, "page": 1, "seg": 1, "y0": 0, "y1": 400}],
+        None, cfg)
+    check("read_qwen_units 失败对半重试并合并（首段 headers_hint=None）",
+          len(qres_split["records"]) == 2 and qres_split["units_ok"] == 1
+          and qres_split["units_error"] == 0 and len(gw_split.calls) == 3
+          and all("本段可能没有表头行" not in json.dumps(m, ensure_ascii=False)
+                  for m, _kw in [gw_split.calls[0]]),
+          f"records={len(qres_split['records'])} calls={len(gw_split.calls)}")
+    img_u = Image.new("RGB", (400, 200), "white")
+    gw_dedup = SeqGW([
+        _qjson([["张三", "6226090100262290", "100"],
+                ["李四", "6217000010033455851", "200"]]),
+        _qjson([["李四", "6217000010033455852", "200"],
+                ["王五", "6222020302030187587", "300"]]),
+    ])
+    qres_dedup = read_qwen_units(
+        gw_dedup,
+        [{"img": img_u, "page": 1, "seg": 1, "y0": 0, "y1": 200},
+         {"img": img_u, "page": 2, "seg": 1, "y0": 0, "y1": 200}],
+        ["姓名", "账号", "金额"], cfg)
+    names_dedup = [r.fields["name"].raw for r in qres_dedup["records"]]
+    check("read_qwen_units 跨段重叠去重（姓名+金额一致丢弃重复行）",
+          names_dedup == ["张三", "李四", "王五"]
+          and qres_dedup["records"][2].meta.get("qwen_unit") == {"page": 2, "seg": 1}
+          and "qwen_field_map" in (qres_dedup["records"][2].meta or {}),
+          str(names_dedup))
+
+    # 假 OCR 抽取器 + 假 Qwen 网关流水线
+    tmp4 = tempfile.mkdtemp(prefix="verifytool_ocrpipe_")
+    fake_img = os.path.join(tmp4, "scan.png")
+    Image.new("RGB", (400, 200), "white").save(fake_img)
+    bad_img = os.path.join(tmp4, "bad.png")
+    Image.new("RGB", (400, 200), "white").save(bad_img)
+    risky_img = os.path.join(tmp4, "risky.png")
+    Image.new("RGB", (400, 200), "white").save(risky_img)
+    calls = {"ocr": 0}
+
+    def _base_extraction(path, recs, diag_extra, pages, units):
+        return Extraction(
+            path=str(path), kind="image", headers=["姓名", "账号", "金额"],
+            field_map={"name": "姓名", "account": "账号", "amount": "金额"},
+            records=recs, pages=len(units), source="ocr",
+            confidence=sum(r.confidence for r in recs) / max(1, len(recs)),
+            diagnostics={
+                "pages": pages, "units": units, "empty_pages": [],
+                "dropped_rows": 0, "non_person_rows": 0, "skipped_after_total": 0,
+                "no_grid_pages": [], "no_header_pages": [], "column_risk_pages": [],
+                "failed_pages": [], "errors": [], "risk_flags": {}, "skew_deg": {},
+                **diag_extra,
+            })
+
+    def _fake_ocr_extract(path, cfg=None, dpi=300, progress=None):
+        calls["ocr"] += 1
+        rec = Record(row_no=1, page=1, source="ocr", confidence=0.86, fields={
+            "name": FieldValue(raw="张三", normalized="张三", source="ocr", confidence=0.92),
+            "account": FieldValue(raw="6226090100262290", normalized="6226090100262290",
+                                  source="ocr", confidence=0.95, valid=True),
+            "amount": FieldValue(raw="100.00", normalized="100.00", source="ocr",
+                                 confidence=0.71, valid=True),
+        }, raw_cols={"姓名": "张三", "账号": "6226090100262290", "金额": "100.00"},
+            meta={"y": 0, "seg": 1})
+        return _base_extraction(
+            path, [rec], {},
+            [{"page": 1, "source": "ocr", "rows": 1, "no_grid": False,
+              "header_fields": 3}],
+            [{"page": 1, "seg": 1, "y0": 0, "y1": 200, "source": "ocr"}])
+
+    def _fake_ocr_risky(path, cfg=None, dpi=300, progress=None):
+        recs = []
+        for i, (nm, acc, amt) in enumerate([
+                ("好页", "6217000010033455851", "200"),
+                ("险页", "6222020302030187587", "300")], start=1):
+            recs.append(Record(row_no=i, page=i, source="ocr", confidence=0.95, fields={
+                "name": FieldValue(raw=nm, normalized=nm, source="ocr", confidence=0.95),
+                "account": FieldValue(raw=acc, normalized=acc, source="ocr",
+                                      confidence=0.95, valid=True),
+                "amount": FieldValue(raw=amt, normalized=amt, source="ocr",
+                                     confidence=0.95, valid=True),
+            }, raw_cols={"姓名": nm, "账号": acc, "金额": amt}, meta={"y": 0}))
+        return _base_extraction(
+            path, recs, {"no_grid_pages": [2]},
+            [{"page": 1, "source": "ocr", "rows": 1, "no_grid": False, "header_fields": 3},
+             {"page": 2, "source": "ocr", "rows": 1, "no_grid": True, "header_fields": 3}],
+            [{"page": 1, "seg": 1, "y0": 0, "y1": 200, "source": "ocr"},
+             {"page": 2, "seg": 1, "y0": 0, "y1": 200, "source": "ocr"}])
+
+    def _failing_ocr(path, cfg=None, dpi=300, progress=None):
+        raise ValueError("第 1 页未识别到表头行（模拟本地 OCR 失败）")
+
+    orig_ocr_ext = EXTRACTORS.get("ocr")
+    EXTRACTORS.add("ocr", _fake_ocr_extract)
     try:
-        service.extract_file(img_path, gateway=DeadGW())
-    except Exception as e:
-        err_msg = str(e)
-    check("两个模型都失败时给出具体错误", bool(err_msg) and
-          ("connection refused" in err_msg or "解析失败" in err_msg or "未识别到表头" in err_msg),
-          err_msg[:120])
+        service.clear_extract_cache()
+        prog_msgs = []
+        gw_ok = FakeQwenGW(_qjson([["张三", "6226090100262290", "100.00"]]))
+        ext_rev = service.extract_file_with_ai(fake_img, cfg=cfg, gateway=gw_ok,
+                                               progress=prog_msgs.append)
+        check("低置信触发 Qwen 复核，交叉校验一致 → 0.90",
+              ext_rev.records[0].fields["amount"].confidence == 0.90
+              and ext_rev.records[0].fields["account"].source == "ocr"
+              and ext_rev.diagnostics.get("qwen_review", {}).get("available") is True
+              and ext_rev.diagnostics["qwen_review"]["reasons"] == ["low_confidence"]
+              and len(gw_ok.calls) >= 1,
+              str(ext_rev.diagnostics.get("qwen_review", {}).get("reasons")))
+        check("Qwen 复核进度按段回报且调用 target=agent（首段无表头提示）",
+              any("正在 Qwen 复核（按段结构化重读）" in m for m in prog_msgs)
+              and all(kw.get("target") == "agent" for _m, kw in gw_ok.calls)
+              and all("本段可能没有表头行" not in json.dumps(m, ensure_ascii=False)
+                      for m, _kw in gw_ok.calls),
+              str(prog_msgs[:3]))
+        ext_cached = service.extract_file(fake_img, cfg=cfg)
+        check("缓存只存本地 OCR 基础结果（复核不入缓存、不重复 OCR）",
+              calls["ocr"] == 1 and ext_cached.records[0].fields["amount"].confidence == 0.71)
+        ext_cached.records[0].fields["name"].raw = "被篡改"
+        ext_again = service.extract_file(fake_img, cfg=cfg)
+        check("流水线缓存返回深拷贝", ext_again.records[0].fields["name"].raw == "张三")
+        ext_again.diagnostics["units"][0]["y0"] = 9999
+        ext_again.records[0].raw_cols["姓名"] = "被篡改"
+        ext_deep = service.extract_file(fake_img, cfg=cfg)
+        check("缓存深拷贝覆盖 diagnostics/raw_cols 嵌套结构（不共享 nested 对象）",
+              ext_deep.diagnostics["units"][0]["y0"] == 0
+              and ext_deep.records[0].raw_cols["姓名"] == "张三")
+
+        # 安全模式在所有入口生效：inspect / RPC extract / extract_headers
+        gw_insp = FakeQwenGW(_qjson([["张三", "6226090100262290", "100.00"]]))
+        insp_always = service.inspect_file(fake_img, cfg=cfg_always, gateway=gw_insp)
+        check("inspect 在 always_crosscheck 下触发 Qwen 复核（不绕过安全模式）",
+              insp_always.get("row_count") == 1 and len(gw_insp.calls) >= 1,
+              f"row_count={insp_always.get('row_count')} calls={len(gw_insp.calls)}")
+        from verifytool.rpc.server import RpcServer
+        gw_rpc = FakeQwenGW(_qjson([["张三", "6226090100262290", "100.00"]]))
+        rpc = RpcServer(cfg=cfg_always, gateway=gw_rpc)
+        rpc_res = rpc.handle("extract", {"path": fake_img, "use_ai": False})
+        check("RPC extract 在 always_crosscheck 下不绕过 Qwen 复核",
+              (rpc_res.get("diagnostics") or {}).get("qwen_review", {}).get("available") is True
+              and len(gw_rpc.calls) >= 1,
+              str((rpc_res.get("diagnostics") or {}).get("qwen_review", {}).get("reasons")))
+        orig_eph = ox.extract_pdf_headers
+        ox.extract_pdf_headers = lambda path, dpi=300, cfg=None, progress=None: {
+            "columns": ["列1", "列2", "列3"],
+            "field_col": {"name": "列1", "account": "列2", "amount": "列3"}}
+        gw_hdr = FakeQwenGW(_qjson([["张三", "6226090100262290", "100"]]))
+        try:
+            hdr_always = service.extract_headers(fake_img, cfg=cfg_always, gateway=gw_hdr)
+        finally:
+            ox.extract_pdf_headers = orig_eph
+        check("extract_headers 在 always_crosscheck 下调用 Qwen 首段 headers",
+              hdr_always.get("columns") == ["姓名", "账号", "金额"]
+              and len(gw_hdr.calls) >= 1, str(hdr_always.get("columns")))
+
+        gw_conflict = FakeQwenGW(_qjson([["张三", "6226090100262290", "200.00"]]))
+        ext_conf = service.extract_file_with_ai(fake_img, cfg=cfg_always, gateway=gw_conflict)
+        check("always 安全模式冲突 → 保留本地值、字段降 0.60 待确认",
+              ext_conf.records[0].fields["amount"].raw == "100.00"
+              and ext_conf.records[0].fields["amount"].confidence == 0.60
+              and ext_conf.records[0].fields["name"].confidence == 0.92
+              and any("不一致" in n for n in ext_conf.records[0].fields["amount"].notes),
+              str(ext_conf.records[0].fields["amount"].confidence))
+        check("缓存指纹不含 ocr 段（切换 always_crosscheck 仍命中同一基础 OCR 缓存）",
+              calls["ocr"] == 1, str(calls))
+
+        ext_nogw = service.extract_file_with_ai(fake_img, cfg=cfg_always, gateway=None)
+        check("always 且 gateway=None → 不静默放行，全部 ocr 字段降 0.60 + diag error",
+              all(ext_nogw.records[0].fields[f].confidence == 0.60
+                  for f in ("name", "account", "amount"))
+              and any("Qwen 交叉校验不可用" in n
+                      for n in ext_nogw.records[0].fields["name"].notes)
+              and "未配置模型网关" in (ext_nogw.diagnostics.get("qwen_review", {}).get("error") or "")
+              and ext_nogw.diagnostics["qwen_review"]["reasons"] == ["always_crosscheck"],
+              str(ext_nogw.diagnostics.get("qwen_review")))
+
+        cfg_dis_always = load_config({"model": {"enabled": False},
+                                      "ocr": {"always_crosscheck": True}})
+        gw_unused = FakeQwenGW("{}")
+        ext_dis = service.extract_file_with_ai(fake_img, cfg=cfg_dis_always,
+                                               gateway=gw_unused)
+        check("always 且 model 禁用 → 降 0.60 且不调用 Qwen",
+              all(ext_dis.records[0].fields[f].confidence == 0.60
+                  for f in ("name", "account", "amount"))
+              and any("模型已禁用" in n for n in ext_dis.records[0].fields["name"].notes)
+              and len(gw_unused.calls) == 0)
+
+        gw_fail = FakeQwenGW("", fail=True)
+        ext_fail_always = service.extract_file_with_ai(fake_img, cfg=cfg_always,
+                                                       gateway=gw_fail)
+        check("always 且 Qwen 全部失败 → 降 0.60 + error diag",
+              all(ext_fail_always.records[0].fields[f].confidence == 0.60
+                  for f in ("name", "account", "amount"))
+              and any("Qwen 交叉校验不可用" in n
+                      for n in ext_fail_always.records[0].fields["amount"].notes)
+              and bool(ext_fail_always.diagnostics.get("qwen_review", {}).get("error")))
+
+        EXTRACTORS.add("ocr", _fake_ocr_risky)
+        gw_fail2 = FakeQwenGW("", fail=True)
+        ext_risky = service.extract_file_with_ai(risky_img, cfg=cfg, gateway=gw_fail2)
+        check("非 always 风险页 Qwen 失败 → 风险页降 0.60、其余页保持",
+              ext_risky.diagnostics["qwen_review"]["reasons"] == ["no_grid"]
+              and ext_risky.records[0].fields["name"].confidence == 0.95
+              and ext_risky.records[1].fields["name"].confidence == 0.60
+              and any("风险页未完成 Qwen 交叉校验" in n
+                      for n in ext_risky.records[1].fields["name"].notes),
+              str([r.fields["name"].confidence for r in ext_risky.records]))
+        EXTRACTORS.add("ocr", _fake_ocr_extract)
+
+        # 本地 OCR 失败 → 整文件 Qwen 兜底（0.60） / 双失败报错
+        gw_bad = FakeQwenGW(_qjson([
+            ["张三", "6226090100262290", "abc"],
+            ["李四", "6217000010033455851", "200"],
+        ]))
+        ext_fb = me.extract_with_model(bad_img, cfg=cfg, gateway=gw_bad)
+        check("extract_with_model 兜底：合法字段 0.60+note、非法字段 0.40 拒收",
+              ext_fb.source == "model" and len(ext_fb.records) == 2
+              and ext_fb.records[0].fields["amount"].valid is False
+              and ext_fb.records[0].fields["amount"].confidence == 0.40
+              and ext_fb.records[1].fields["amount"].confidence == 0.60
+              and any("仅 Qwen 识别（本地 OCR 失败，未交叉校验）" in n
+                      for n in ext_fb.records[1].fields["amount"].notes)
+              and ext_fb.records[1].fields["account"].confidence == 0.60
+              and ext_fb.diagnostics_extra.get("model_fallback") == {
+                  "reason": "local_ocr_failed", "rows": 2,
+                  "units_ok": 1, "units_error": 0},
+              str(ext_fb.diagnostics_extra))
+        gw_seq = FakeQwenGW(_qjson(
+            [["1", "张三", "6226090100262290", "100"]],
+            headers=("序号", "姓名", "账号", "金额")))
+        ext_seq = me.extract_with_model(bad_img, cfg=cfg, gateway=gw_seq)
+        check("extract_with_model 兜底对 seq 等非核心字段同样降级 0.60 + note",
+              ext_seq.records[0].fields.get("seq") is not None
+              and ext_seq.records[0].fields["seq"].raw == "1"
+              and ext_seq.records[0].fields["seq"].source == "model"
+              and ext_seq.records[0].fields["seq"].confidence == 0.60
+              and any("仅 Qwen 识别" in n
+                      for n in ext_seq.records[0].fields["seq"].notes),
+              str({k: (v.raw, v.confidence)
+                   for k, v in ext_seq.records[0].fields.items()}))
+        pdf2 = os.path.join(tmp4, "two_pages.pdf")
+        d2p = pymupdf.open()
+        d2p.new_page(width=300, height=400)
+        d2p.new_page(width=300, height=400)
+        d2p.save(pdf2)
+        d2p.close()
+        gw_pdf = FakeQwenGW(_qjson([["张三", "6226090100262290", "100"]]))
+        ext_pdf_fb = me.extract_with_model(pdf2, cfg=cfg, gateway=gw_pdf)
+        check("extract_with_model 兜底返回 PDF 真实页数（非 Qwen 切段数）",
+              ext_pdf_fb.pages == 2 and ext_pdf_fb.kind == "pdf"
+              and len(ext_pdf_fb.records) >= 1,
+              f"pages={ext_pdf_fb.pages} units_ok={ext_pdf_fb.diagnostics.get('units_ok')}")
+
+        EXTRACTORS.add("ocr", _failing_ocr)
+        service.clear_extract_cache()
+        gw_ok2 = FakeQwenGW(_qjson([["张三", "6226090100262290", "100"]]))
+        insp_q = service.inspect_file(bad_img, cfg=cfg, gateway=gw_ok2)
+        check("inspect 本地 OCR 失败 → Qwen 兜底返回列/行数与 fallback 标记",
+              insp_q.get("source") == "model" and insp_q.get("fallback") == "qwen"
+              and insp_q.get("columns") == ["姓名", "账号", "金额"]
+              and (insp_q.get("field_col") or {}).get("name") == "姓名"
+              and (insp_q.get("field_col") or {}).get("account") == "账号"
+              and insp_q.get("row_count") == 1
+              and "模拟本地 OCR 失败" in (insp_q.get("ocr_error") or ""),
+              str({k: insp_q.get(k) for k in ("source", "row_count", "fallback")}))
+
+        err_none = ""
+        try:
+            service.inspect_file(bad_img, cfg=cfg)
+        except ValueError as e:
+            err_none = str(e)
+        check("inspect 本地 OCR 失败且无 gateway → 抛本地 OCR 错误",
+              "模拟本地 OCR 失败" in err_none, err_none[:80])
+
+        gw_dead2 = FakeQwenGW("", fail=True)
+        err_both = ""
+        try:
+            service.inspect_file(bad_img, cfg=cfg, gateway=gw_dead2)
+        except ValueError as e:
+            err_both = str(e)
+        check("inspect 本地 OCR 失败且 Qwen 也失败 → 组合报错",
+              "模拟本地 OCR 失败" in err_both and "Qwen 兜底也失败" in err_both,
+              err_both[:120])
+
+        ext_fb_svc = service.extract_file_with_ai(bad_img, cfg=cfg,
+                                                  gateway=FakeQwenGW(
+                                                      _qjson([["张三", "6226090100262290", "100"]])))
+        check("extract_file_with_ai 本地 OCR 失败 → Qwen 兜底 0.60",
+              ext_fb_svc.source == "model"
+              and ext_fb_svc.records[0].fields["name"].confidence == 0.60
+              and any("仅 Qwen 识别" in n for n in ext_fb_svc.records[0].fields["name"].notes))
+        err_ai = ""
+        try:
+            service.extract_file_with_ai(bad_img, cfg=cfg,
+                                         gateway=FakeQwenGW("", fail=True))
+        except ValueError as e:
+            err_ai = str(e)
+        check("extract_file_with_ai 双失败 → 组合报错",
+              "模拟本地 OCR 失败" in err_ai and "模型兜底也失败" in err_ai, err_ai[:120])
+        err_ai_none = ""
+        try:
+            service.extract_file_with_ai(bad_img, cfg=cfg, gateway=None)
+        except ValueError as e:
+            err_ai_none = str(e)
+        check("extract_file_with_ai 无 gateway 时抛出本地 OCR 错误",
+              "模拟本地 OCR 失败" in err_ai_none, err_ai_none[:80])
+
+        # 交叉校验过程抛意外异常：不向上打断，降级 0.60 + error diag
+        import verifytool.document.review as rv_mod
+        orig_cc = rv_mod.crosscheck_ocr_with_qwen
+        orig_rr = rv_mod.render_review_units
+
+        def _boom_cc(*_a, **_k):
+            raise RuntimeError("boom-crosscheck")
+
+        rv_mod.crosscheck_ocr_with_qwen = _boom_cc
+        rv_mod.render_review_units = lambda *a, **k: [
+            {"img": Image.new("RGB", (100, 50), "white"), "page": 1, "seg": 1,
+             "y0": 0, "y1": 50}]
+        base_boom = _fake_ocr_extract(fake_img, cfg=cfg)
+        try:
+            rv_mod.review_extraction(base_boom, fake_img, cfg_always,
+                                     FakeQwenGW(_qjson([["张三", "6226090100262290", "100.00"]])),
+                                     reasons=["always_crosscheck"])
+        finally:
+            rv_mod.crosscheck_ocr_with_qwen = orig_cc
+            rv_mod.render_review_units = orig_rr
+        check("review_extraction 交叉校验异常不抛出：降级 0.60 + error diag",
+              all(base_boom.records[0].fields[f].confidence == 0.60
+                  for f in ("name", "account", "amount"))
+              and "Qwen 交叉校验异常" in (
+                  base_boom.diagnostics.get("qwen_review", {}).get("error") or ""),
+              str(base_boom.diagnostics.get("qwen_review", {}).get("error"))[:80])
+    finally:
+        EXTRACTORS.add("ocr", orig_ocr_ext)
+        service.clear_extract_cache()
 
     print(f"\n共 {len(OK) + len(FAILED)} 项，通过 {len(OK)} 项")
     if FAILED:

@@ -12,7 +12,7 @@
 | 私钥 | 本机 `.secrets/update_ed25519_private.pem` + GitHub Actions secret `UPDATE_SIGNING_KEY` | **绝不入库、不打印、不进安装包** |
 | 更新客户端 | `src-tauri/src/update.rs` | 检查（启动 +5s 自动、每 6h 最多一次、手动强制）、下载、验签、安装助手 |
 | 更新 UI | 前端设置面板「软件更新」+ 顶部更新横幅 | 显示版本/说明/大小/进度/校验结果；按钮「下载并安装」「立即重启安装」「退出时安装」「取消退出安装」 |
-| 发布工具 | `scripts/build_release.py`、`scripts/publish_release.py`、`.github/workflows/release.yml` | 构建 sidecar/前端/NSIS → 生成 `SHA256SUMS` + `latest.json` → 发布私有 Release |
+| 发布工具 | `scripts/build_release.py`、`scripts/publish_release.py`（唯一发布者）；`.github/workflows/release.yml` 仅手动 `workflow_dispatch` 兜底 | 构建 sidecar/前端/NSIS → 生成 `SHA256SUMS` + `latest.json` → 发布私有 Release |
 | 日志 | `%APPDATA%\com.verifytool.desktop\logs\update.log` | 检查/下载/验签/安装助手/回滚记录 |
 
 ### 检查与安装时序
@@ -81,7 +81,7 @@ gh secret set UPDATE_DEFAULTS_JSON --repo LXH-coding/verifytool-v3 < src-tauri/r
 
 ### 3.1 本地发布（推荐流程）
 
-1. 修改版本号（三处保持一致）：`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`（及 `Cargo.lock` 的 `verifytool` 包）、`package.json`、`frontend/package.json`；
+1. 修改版本号（保持一致，当前版本 3.0.1）：`src-tauri/tauri.conf.json`（version + 窗口标题）、`src-tauri/Cargo.toml`（及 `Cargo.lock` 的 `verifytool` 包）、`package.json`、`package-lock.json`、`frontend/package.json`、`frontend/package-lock.json`、`core/pyproject.toml`、`core/src/verifytool/__init__.py`、`core/src/verifytool/rpc/server.py` 的 `VERSION`、`core/tests/test_rpc_protocol.py`（ping 版本断言 `3.0.1`）、前端 mock 常量（`api.ts`/`App.tsx`）、`scripts/check_webview.mjs`（`pong.version`/`info.version` 断言 `3.0.1`）；
 2. 提交并推送；
 3. 构建 + 签名：
 
@@ -99,10 +99,12 @@ python scripts/publish_release.py --version 3.0.1 --repo LXH-coding/verifytool-v
 
    - 首次创建 tag `v3.0.1` 的 Release 并标记 latest；已存在则 `--clobber` 覆盖资产并更新说明。
 
-### 3.2 GitHub Actions
+### 3.2 GitHub Actions（仅手动兜底）
 
-- 推送 `v*` tag（或手动 `workflow_dispatch`）触发 `.github/workflows/release.yml`；
-- 工作流在 `windows-latest` 上：安装依赖 → 用 Secrets 写入 gitignored 的内置配置与私钥 → 跑核心测试 → `build_release.py` → `publish_release.py`（`GITHUB_TOKEN`）。
+- v3 发布由**本地发布脚本**完成：`scripts/build_release.py` + `scripts/publish_release.py` 是唯一发布者；
+- `.github/workflows/release.yml` 仅保留手动 `workflow_dispatch` 触发作为兜底（已移除 `push: tags: v*`，推送 tag / `gh release create` 不再触发 CI，避免失败 run 与 `--clobber` 竞态）；
+- 若手动触发 CI 兜底（在默认分支 `main` 上运行）：版本号从 `src-tauri/tauri.conf.json` 读取（不使用 `github.ref_name`，避免把分支名当成版本）；workflow 顶部统一设置 `PYTHONUTF8=1` / `PYTHONIOENCODING=utf-8`，Core tests 步骤同样设置这两个环境变量并使用 `python -X utf8`（防止 Windows 控制台 cp1252 打印 ✓ 报 `UnicodeEncodeError`）。其余步骤：安装依赖 → 用 Secrets 写入 gitignored 的内置配置与私钥 → 跑核心测试 → `build_release.py` → `publish_release.py`（`GITHUB_TOKEN`）。CI 会用 `--clobber` 重新构建并覆盖同版本资产，**禁止与本地发布同时执行**；
+- 历史记录：v3.0.0 的 3 次 tag 触发 run 均因 cp1252 打印 `✓` 触发 `UnicodeEncodeError` 失败，Release 由本地 `publish_release.py` 创建。
 
 ### 3.3 latest.json 格式
 
@@ -177,7 +179,7 @@ VERIFYTOOL_UPDATE_FEED=http://127.0.0.1:8765/latest.json "<安装目录>/通用�
 | `VERIFYTOOL_UPDATE_TOKEN` | 覆盖内置只读 Token（不写入日志） |
 | `VERIFYTOOL_UPDATE_FEED` | 使用静态签名 Feed URL（优先于 GitHub API） |
 | `VERIFYTOOL_UPDATE_API_BASE` | 覆盖 GitHub API 根地址（默认 `https://api.github.com`） |
-| `VERIFYTOOL_MODEL_BASE_URL` / `VERIFYTOOL_MODEL_API_KEY` / `VERIFYTOOL_MODEL_NAME` / `VERIFYTOOL_MINERU_MODEL` | 覆盖模型端点/Key/模型名（调试） |
+| `VERIFYTOOL_MODEL_BASE_URL` / `VERIFYTOOL_MODEL_API_KEY` / `VERIFYTOOL_MODEL_NAME` | 覆盖 Qwen 模型端点/Key/模型名（调试） |
 
 ## 7. 卸载与用户数据
 

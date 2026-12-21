@@ -1,6 +1,6 @@
 """统一数据契约（v3）。
 
-规则（rule）、文本层（text）、MinerU 文档解析（mineru）、Qwen 视觉模型（model）
+规则（rule）、文本层（text）、本地 OCR（ocr）、Qwen 视觉模型（model）
 四种来源全部输出同一套 Extraction / Record / FieldValue 结构：
 
 - 每个字段都带 ``source`` 与 ``confidence``（0~1）；
@@ -16,9 +16,14 @@ from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from typing import Any, Optional
 
-SOURCES = ("rule", "text", "mineru", "model")
+SOURCES = ("rule", "text", "ocr", "model")
 # 比对状态（以文件1 为主体）：unmatched = 文件2 中未找到；missing/extra 为旧版本兼容保留
 STATUSES = ("ok", "diff", "pending", "suspect", "unmatched", "missing", "extra")
+
+
+def _migrate_source(v: Any) -> Any:
+    """旧数据兼容：历史结果中的 ``mineru`` 来源统一映射为本地 ``ocr``。"""
+    return "ocr" if v == "mineru" else v
 
 
 def _as_float(v: Any, default: float = 0.0) -> float:
@@ -65,7 +70,7 @@ class FieldValue:
         return FieldValue(
             raw=d.get("raw", ""),
             normalized=d.get("normalized"),
-            source=d.get("source", "rule"),
+            source=_migrate_source(d.get("source", "rule")),
             confidence=d.get("confidence", 1.0),
             valid=d.get("valid"),
             notes=list(d.get("notes") or []),
@@ -127,7 +132,7 @@ class Record:
             page=d.get("page"),
             src_file=d.get("src_file", ""),
             fields={k: FieldValue.from_dict(v) for k, v in (d.get("fields") or {}).items()},
-            source=d.get("source", "rule"),
+            source=_migrate_source(d.get("source", "rule")),
             confidence=d.get("confidence", 1.0),
             raw_cols=dict(d.get("raw_cols") or {}),
             meta=dict(d.get("meta") or {}),
@@ -190,7 +195,7 @@ class Extraction:
             declared_total=(FieldValue.from_dict(d["declared_total"])
                             if d.get("declared_total") else None),
             pages=int(d.get("pages") or 1),
-            source=d.get("source", "rule"),
+            source=_migrate_source(d.get("source", "rule")),
             confidence=d.get("confidence", 1.0),
             diagnostics=dict(d.get("diagnostics") or {}),
             diagnostics_extra=dict(d.get("diagnostics_extra") or {}),

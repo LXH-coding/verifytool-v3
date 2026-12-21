@@ -1,4 +1,4 @@
-"""测试冻结版 sidecar exe（PyInstaller 产物）的 RPC：ping + 真实 OCR 表头。"""
+"""测试冻结版 sidecar exe（PyInstaller 产物）的 RPC：ping + 真实本地 OCR 表头（离线可跑）。"""
 import json
 import os
 import subprocess

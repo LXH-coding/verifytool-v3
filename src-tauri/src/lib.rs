@@ -1,4 +1,4 @@
-//! 通用核对工具 v2 — Tauri 桌面壳。
+//! 通用核对工具 v3 — Tauri 桌面壳。
 //!
 //! 职责：窗口/托盘/单实例/全局快捷键/设置；Python sidecar 的启动、超时、日志、
 //! 崩溃重启与退出清理；模型 API 客户端（Rust 侧持有 Key）；前端只通过命令调用。
@@ -138,8 +138,9 @@ fn get_model_config(app: AppHandle) -> Value {
 
 #[tauri::command]
 async fn check_model_connection(app: AppHandle, target: Option<String>) -> Value {
-    let t = target.unwrap_or_else(|| "agent".to_string());
-    model::check_connection(&app, if t == "mineru" { "mineru" } else { "agent" }).await
+    // 单 Qwen 模型：target 入参保留兼容（旧客户端可能传其他值），恒检查 Qwen
+    let _ = target;
+    model::check_connection(&app, "agent").await
 }
 
 #[tauri::command]

@@ -1,7 +1,7 @@
 """表格内容解析：Qwen 返回的 JSON / HTML <table> / Markdown 管道表 → 统一表格结构。
 
-MinerU 该内网部署只返回纯文本行（不返回表格标记）；Qwen 正常返回 JSON，但偶尔会
-返回 Markdown/HTML 表格，这里统一兜底解析，保证任何一种格式都能进入确定性校验。
+Qwen 正常返回 JSON，但偶尔会返回 Markdown/HTML 表格，这里统一兜底解析，
+保证任何一种格式都能进入确定性校验。
 """
 from __future__ import annotations
 

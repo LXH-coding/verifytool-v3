@@ -1,9 +1,9 @@
-//! 双模型 API 客户端（OpenAI 兼容 Chat Completions）：MinerU 文档解析 + Qwen 视觉助手。
+//! Qwen 模型 API 客户端（OpenAI 兼容 Chat Completions）：表格结构化 / 复核 / 兜底。
 //!
 //! 配置优先级：内置 model_defaults.json（随安装包分发，gitignore）→ 设置页覆盖 → 环境变量。
 //! API Key 只存在后端，不返回给前端原文（仅掩码）；日志不输出 Key。
-//! target=mineru 使用 mineru_model / mineru_timeout_seconds / max_completion_tokens
-//! （服务端 400 不支持时自动回退 max_tokens）；target=agent 使用 agent_model / max_tokens。
+//! 单 Qwen 模型：恒用 agent_model（缺省回退 model）/ max_tokens / timeout_seconds；
+//! target 参数保留兼容（旧值也按 Qwen 处理），不再发送 max_completion_tokens。
 
 use serde_json::{json, Map, Value};
 use std::fs;
@@ -15,12 +15,9 @@ use tauri::{AppHandle, Manager};
 pub struct ModelConfig {
     pub base_url: String,
     pub api_key: String,
-    pub mineru_model: String,
     pub agent_model: String,
     pub timeout_seconds: u64,
-    pub mineru_timeout_seconds: u64,
     pub max_tokens: u64,
-    pub mineru_max_tokens: u64,
 }
 
 fn candidate_paths(app: &AppHandle) -> Vec<PathBuf> {
@@ -53,10 +50,10 @@ pub fn load(app: &AppHandle) -> ModelConfig {
             }
         }
     }
-    // 设置页覆盖（仅非空字段）
+    // 设置页覆盖（仅非空字段；model 段只含 base_url/model/agent_model/api_key）
     let s = crate::settings::load(app);
     if let Some(m) = s.get("model") {
-        for key in ["base_url", "model", "agent_model", "mineru_model", "api_key"] {
+        for key in ["base_url", "model", "agent_model", "api_key"] {
             if let Some(val) = m.get(key).and_then(|x| x.as_str()) {
                 if !val.is_empty() {
                     v[key] = json!(val);
@@ -69,7 +66,6 @@ pub fn load(app: &AppHandle) -> ModelConfig {
         ("VERIFYTOOL_MODEL_BASE_URL", "base_url"),
         ("VERIFYTOOL_MODEL_API_KEY", "api_key"),
         ("VERIFYTOOL_MODEL_NAME", "agent_model"),
-        ("VERIFYTOOL_MINERU_MODEL", "mineru_model"),
     ] {
         if let Ok(val) = std::env::var(env) {
             if !val.is_empty() {
@@ -77,26 +73,19 @@ pub fn load(app: &AppHandle) -> ModelConfig {
             }
         }
     }
+    // model_defaults.json 中可能遗留的旧字段一律忽略（不读取、不转发、不改写文件）
     let agent_model = v["agent_model"]
         .as_str()
         .filter(|s| !s.is_empty())
         .or_else(|| v["model"].as_str())
         .unwrap_or("")
         .to_string();
-    let mineru_model = v["mineru_model"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&agent_model)
-        .to_string();
     ModelConfig {
         base_url: v["base_url"].as_str().unwrap_or("").to_string(),
         api_key: v["api_key"].as_str().unwrap_or("").to_string(),
-        mineru_model,
         agent_model,
         timeout_seconds: v["timeout_seconds"].as_u64().unwrap_or(150).max(5),
-        mineru_timeout_seconds: v["mineru_timeout_seconds"].as_u64().unwrap_or(280).max(5),
         max_tokens: v["max_tokens"].as_u64().unwrap_or(4096),
-        mineru_max_tokens: v["mineru_max_tokens"].as_u64().unwrap_or(2048),
     }
 }
 
@@ -130,7 +119,6 @@ pub fn masked(app: &AppHandle) -> Value {
         "base_url": resolve_endpoint(&c.base_url),
         "model": c.agent_model,
         "agent_model": c.agent_model,
-        "mineru_model": c.mineru_model,
         "has_api_key": !c.api_key.is_empty(),
         "api_key_masked": mask_key(&c.api_key),
     })
@@ -143,7 +131,7 @@ pub fn save_override(app: &AppHandle, cfg: &Value) -> Result<Value, String> {
     if !m.is_object() {
         m = json!({});
     }
-    for key in ["base_url", "model", "agent_model", "mineru_model", "api_key"] {
+    for key in ["base_url", "model", "agent_model", "api_key"] {
         if let Some(val) = cfg.get(key).and_then(|x| x.as_str()) {
             if !val.is_empty() {
                 m[key] = json!(val);
@@ -163,17 +151,14 @@ fn mask_secret(text: &str, key: &str) -> String {
     }
 }
 
-/// 检测指定模型连通性：发一个最小文本请求（1 token，5 秒超时）。
+/// 检测 Qwen 连通性：发一个最小文本请求（1 token，5 秒超时）。
+/// target 入参保留兼容（旧值也按 Qwen 处理），返回恒为 target="agent"。
 /// state: connected | unreachable | error | unconfigured。
-pub async fn check_connection(app: &AppHandle, target: &str) -> Value {
+pub async fn check_connection(app: &AppHandle, _target: &str) -> Value {
     let cfg = load(app);
     let endpoint = resolve_endpoint(&cfg.base_url);
-    let is_mineru = target == "mineru";
-    let model = if is_mineru {
-        cfg.mineru_model.clone()
-    } else {
-        cfg.agent_model.clone()
-    };
+    let model = cfg.agent_model.clone();
+    let target = "agent";
     let checked_at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -377,25 +362,19 @@ async fn send_chat(
     }))
 }
 
-/// 调用 Chat Completions（双模型）。
-/// target: "mineru" | "agent"；options 可含 max_tokens/temperature/presence_penalty/
+/// 调用 Chat Completions（单 Qwen）。
+/// target 保留兼容（恒用 agent_model）；options 可含 max_tokens/temperature/presence_penalty/
 /// frequency_penalty/top_p/seed/stream。
-pub async fn chat(cfg: &ModelConfig, target: &str, messages: &Value, options: &Value) -> Result<Value, String> {
-    let is_mineru = target == "mineru";
+pub async fn chat(cfg: &ModelConfig, _target: &str, messages: &Value, options: &Value) -> Result<Value, String> {
     let endpoint = resolve_endpoint(&cfg.base_url);
-    let model_name = if is_mineru { &cfg.mineru_model } else { &cfg.agent_model };
+    let model_name = &cfg.agent_model;
     if endpoint.is_empty() || model_name.is_empty() {
         return Err("未配置模型端点（内置 model_defaults.json 缺少 base_url / 模型名）".into());
     }
     let max_tokens = options
         .get("max_tokens")
         .and_then(|x| x.as_u64())
-        .unwrap_or(if is_mineru { cfg.mineru_max_tokens } else { cfg.max_tokens });
-    let timeout = if is_mineru {
-        cfg.mineru_timeout_seconds
-    } else {
-        cfg.timeout_seconds
-    };
+        .unwrap_or(cfg.max_tokens);
     let mut payload = Map::new();
     payload.insert("model".into(), json!(model_name));
     payload.insert("messages".into(), messages.clone());
@@ -414,30 +393,13 @@ pub async fn chat(cfg: &ModelConfig, target: &str, messages: &Value, options: &V
             }
         }
     }
-    if is_mineru {
-        payload.insert("max_completion_tokens".into(), json!(max_tokens));
-    } else {
-        payload.insert("max_tokens".into(), json!(max_tokens));
-    }
+    payload.insert("max_tokens".into(), json!(max_tokens));
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(timeout))
+        .timeout(Duration::from_secs(cfg.timeout_seconds))
         .build()
         .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))?;
     let started = Instant::now();
-    match send_chat(&client, &endpoint, &cfg.api_key, &Value::Object(payload.clone()), started, target).await {
-        Ok(v) => Ok(v),
-        Err((400, first_err)) => {
-            // max_completion_tokens 不被支持 → 自动回退 max_tokens 重试一次
-            if is_mineru && payload.contains_key("max_completion_tokens") {
-                payload.remove("max_completion_tokens");
-                payload.insert("max_tokens".into(), json!(max_tokens));
-                send_chat(&client, &endpoint, &cfg.api_key, &Value::Object(payload), started, target)
-                    .await
-                    .map_err(|(_code, e)| mask_secret(&if e.is_empty() { first_err } else { e }, &cfg.api_key))
-            } else {
-                Err(mask_secret(&first_err, &cfg.api_key))
-            }
-        }
-        Err((_code, e)) => Err(mask_secret(&e, &cfg.api_key)),
-    }
+    send_chat(&client, &endpoint, &cfg.api_key, &Value::Object(payload), started, "agent")
+        .await
+        .map_err(|(_code, e)| mask_secret(&e, &cfg.api_key))
 }

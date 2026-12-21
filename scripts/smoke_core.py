@@ -1,4 +1,4 @@
-"""核心冒烟：xlsx 抽取 + 表头识别（不跑 OCR，秒级）。"""
+"""核心冒烟：xlsx 抽取 + 表头识别（PDF 表头走本地 OCR，离线可跑；xlsx 秒级）。"""
 import os
 import sys
 

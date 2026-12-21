@@ -87,6 +87,8 @@ export type InspectInfo = {
   sheets: SheetInfo[];
   row_count: number;
   pages: number;
+  fallback?: string;
+  ocr_error?: string;
 };
 
 export type FileItem = {
@@ -130,13 +132,12 @@ export type InferredMapping = {
 export type ModelConfig = {
   base_url: string;
   model: string;
-  mineru_model?: string;
   agent_model?: string;
   has_api_key: boolean;
   api_key_masked: string;
 };
 
-export type ModelTarget = "mineru" | "agent";
+export type ModelTarget = "agent";
 
 export type ModelConnection = {
   target?: ModelTarget | string;
@@ -191,11 +192,11 @@ export type AppSettings = {
   hotkey: string;
   confidence_low: number;
   record_key: string;
+  ocr_always_crosscheck: boolean;
   model?: {
     base_url?: string;
     model?: string;
     agent_model?: string;
-    mineru_model?: string;
     api_key?: string;
   };
   update?: UpdateSettings;
@@ -226,7 +227,7 @@ export const FIELD_LABEL: Record<string, string> = {
 export const SOURCE_LABEL: Record<string, string> = {
   rule: "规则",
   text: "文本层",
-  mineru: "MinerU",
+  ocr: "本地 OCR",
   model: "Qwen",
 };
 

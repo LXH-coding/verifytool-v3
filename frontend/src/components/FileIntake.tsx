@@ -28,7 +28,7 @@ export default function FileIntake({
 
   let stateText = "尚未选择文件";
   if (loading) stateText = "读取表头…";
-  else if (counting) stateText = progress || "正在解析（MinerU + Qwen）…";
+  else if (counting) stateText = progress || "正在本地 OCR 识别…";
   else if (errors.length) stateText = `${errors.length} 个文件读取失败`;
   else if (files.length) stateText = "已就绪";
   const pendingCount = files.length - known.length;

@@ -10,7 +10,7 @@ import type {
   AppSettings, CompareItem, CompareResult, FileItem, InferredMapping, MapSlotMeta,
   Mapping, ModelConfig, ModelConnection, ModelTarget, SheetInfo, UpdateSnapshot,
 } from "./types";
-import { FIELD_KEYS, FIELD_LABEL, MAP_SOURCE_LABEL } from "./types";
+import { FIELD_KEYS, FIELD_LABEL, MAP_SOURCE_LABEL, SOURCE_LABEL } from "./types";
 import { baseName, emptyMapping, errText, fmtTime, isEmptyMapping, kindOf, pct } from "./lib";
 import FileIntake from "./components/FileIntake";
 import ResultView, { type ResultTab } from "./components/ResultView";
@@ -63,16 +63,17 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings>({
     minimize_to_tray: true, close_to_tray: true, autostart: false,
     hotkey_enabled: true, hotkey: "Alt+Space", confidence_low: 0.8, record_key: "account",
+    ocr_always_crosscheck: false,
     update: { auto_check: true, mode: "confirm" }, last_update_check: 0,
   });
   const [model, setModel] = useState<ModelConfig | null>(null);
-  const [info, setInfo] = useState({ name: "通用核对工具", version: "3.0.0" });
+  const [info, setInfo] = useState({ name: "通用核对工具", version: "3.0.1" });
   const [update, setUpdate] = useState<UpdateSnapshot | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
   const {
-    mineru: mineruStatus, agent: agentStatus, checking: modelChecking,
+    agent: agentStatus, checking: modelChecking,
     checkingTarget: modelCheckingTarget, refresh: refreshModel, refreshTarget: refreshModelTarget,
   } = useModelStatus();
   const modelStateRef = useRef<string | undefined>(undefined);
@@ -258,7 +259,7 @@ export default function App() {
       let loaded: FileItem;
       try {
         if (it.kind !== "table") {
-          // PDF/图片：直接进入文档解析（MinerU + Qwen），由 inspect 返回列定义与条数
+          // PDF/图片：直接进入本地 OCR 主解析（低置信/风险/失败时 Qwen 复核兜底），由 inspect 返回列定义与条数
           items = items.map((x) => (x.path === it.path ? { ...x, loading: false, counting: true } : x));
           setSide(items);
           const insp = await inspectFile(it.path);
@@ -275,7 +276,11 @@ export default function App() {
           };
           items = items.map((x) => (x.path === loaded.path ? loaded : x));
           setSide(items);
-          pushLog(`已识别：${loaded.name}（${insp.row_count} 条记录，${insp.pages || 1} 页，来源 ${insp.source}）`);
+          {
+            const srcLabel = SOURCE_LABEL[insp.source] || insp.source;
+            const fallbackNote = insp.fallback === "qwen" ? "，本地 OCR 失败，已用 Qwen 重读" : "";
+            pushLog(`已识别：${loaded.name}（${insp.row_count} 条记录，${insp.pages || 1} 页，来源 ${srcLabel}${fallbackNote}）`);
+          }
           continue;
         }
         const h = await extractHeaders(it.path);
@@ -317,7 +322,11 @@ export default function App() {
             source: insp.source,
           } : x));
           setSide(items);
-          pushLog(`已识别：${loaded.name}（${insp.row_count} 条记录，${insp.pages || 1} 页）`);
+          {
+            const srcLabel = SOURCE_LABEL[insp.source] || insp.source;
+            const fallbackNote = insp.fallback === "qwen" ? "，本地 OCR 失败，已用 Qwen 重读" : "";
+            pushLog(`已识别：${loaded.name}（${insp.row_count} 条记录，${insp.pages || 1} 页，来源 ${srcLabel}${fallbackNote}）`);
+          }
         } catch (e) {
           const msg = errText(e);
           items = items.map((x) => (x.path === loaded.path ? { ...x, counting: false, error: msg } : x));
@@ -518,9 +527,12 @@ export default function App() {
         file1: files1.map((f) => f.path),
         file2: files2.map((f) => f.path),
         file1_sheets, file2_sheets, mapping: m, record_key: rk,
-        cfg_overrides: { thresholds: { confidence_low: Number(settings.confidence_low) } },
+        cfg_overrides: {
+          thresholds: { confidence_low: Number(settings.confidence_low) },
+          ocr: { always_crosscheck: settings.ocr_always_crosscheck === true },
+        },
         use_ai: true,
-      });
+      }, 1800000);
       setResult(res);
       const s = res.summary || {};
       const problems = (s.diff ?? 0) + (s.pending ?? 0) + (s.suspect ?? 0) + (s.unmatched ?? 0);
@@ -582,7 +594,7 @@ export default function App() {
           <span className="brand-mark" aria-hidden="true">核</span>
           <div>
             <div className="brand-title">{info.name}</div>
-            <div className="brand-sub">v{info.version} · MinerU 文档解析 + Qwen 视觉复核 · 自动更新</div>
+            <div className="brand-sub">v{info.version} · 本地 OCR + Qwen 复核 · 自动更新</div>
           </div>
         </div>
         <div className="toolbar-right">
@@ -761,7 +773,6 @@ export default function App() {
           </div>
 
           <ModelCard
-            mineru={mineruStatus}
             agent={agentStatus}
             checking={modelChecking}
             checkingTarget={modelCheckingTarget}
@@ -868,9 +879,8 @@ function ModelRow({
 }
 
 function ModelCard({
-  mineru, agent, checking, checkingTarget, model, onRefresh, onRefreshTarget,
+  agent, checking, checkingTarget, model, onRefresh, onRefreshTarget,
 }: {
-  mineru: ModelConnection | null;
   agent: ModelConnection | null;
   checking: boolean;
   checkingTarget: ModelTarget | "all" | null;
@@ -879,9 +889,9 @@ function ModelCard({
   onRefreshTarget: (target: ModelTarget) => void;
 }) {
   const badStates = ["unreachable", "error"];
-  const anyBad = [mineru, agent].some((s) => s && badStates.includes(s.state));
-  const anyUnconfigured = [mineru, agent].some((s) => s?.state === "unconfigured");
-  const endpoint = mineru?.endpoint || agent?.endpoint || model?.base_url || "—";
+  const anyBad = !!agent && badStates.includes(agent.state);
+  const anyUnconfigured = agent?.state === "unconfigured";
+  const endpoint = agent?.endpoint || model?.base_url || "—";
   return (
     <div className="rail-card model-card">
       <div className="rail-title-row">
@@ -897,17 +907,8 @@ function ModelCard({
         </div>
       )}
       <ModelRow
-        role="MinerU"
-        hint="文档解析 · OCR 文本"
-        conn={mineru}
-        checking={checkingTarget === "mineru" || (checking && checkingTarget === "all")}
-        modelName={model?.mineru_model}
-        onRefresh={() => onRefreshTarget("mineru")}
-        disabled={checking}
-      />
-      <ModelRow
         role="Qwen"
-        hint="助手 · 表格结构化/复核"
+        hint="表格结构化 · 复核/兜底"
         iconSrc={qwenIcon}
         conn={agent}
         checking={checkingTarget === "agent" || (checking && checkingTarget === "all")}
@@ -928,7 +929,7 @@ function ModelCard({
         </div>
       </div>
       <div className="rail-help">
-        文档/图片：MinerU 文本 + Qwen 结构化交叉校验，低置信字段进入待确认；模型输出仍须通过确定性校验。
+        图片/扫描件默认由本地 OCR 主解析（离线、逐格置信度）；低置信字段、无表格线/无表头/串列风险或本地 OCR 失败时，调用 Qwen 按段结构化重读并交叉校验。开启「始终用 Qwen 交叉校验」安全模式后，所有本地 OCR 结果都会与 Qwen 核对；冲突字段或 Qwen 不可用时降级为 60% 置信并进入待确认，模型输出仍须通过确定性校验。
       </div>
     </div>
   );

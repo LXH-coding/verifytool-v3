@@ -4,6 +4,10 @@ openpyxl==3.1.5
 xlrd==2.0.1
 pdfplumber==0.11.10
 PyMuPDF==1.28.2
+rapidocr==3.10.0
+onnxruntime==1.29.0
+numpy==2.5.3
+opencv-python-headless==5.1.0.95
 Pillow==12.3.0
 PyYAML==6.0.3
 # 仅打包时使用

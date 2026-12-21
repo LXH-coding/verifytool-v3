@@ -5,11 +5,9 @@ import type { ModelConnection, ModelTarget } from "../types";
 
 const STALE_MS = 30_000;
 
-type Statuses = { mineru: ModelConnection | null; agent: ModelConnection | null };
-
-/** 内网双模型连通性（MinerU 文档解析 / Qwen 助手复核）：启动检测；回窗口且超 30s 自动重检；可单模型或全部重检。 */
+/** 内网单模型（Qwen 助手复核）连通性：启动检测；回窗口且超 30s 自动重检；可手动重检。 */
 export function useModelStatus() {
-  const [statuses, setStatuses] = useState<Statuses>({ mineru: null, agent: null });
+  const [agent, setAgent] = useState<ModelConnection | null>(null);
   const [checking, setChecking] = useState(false);
   const [checkingTarget, setCheckingTarget] = useState<ModelTarget | "all" | null>(null);
   const lastAt = useRef(0);
@@ -18,7 +16,7 @@ export function useModelStatus() {
   const refreshOne = useCallback(async (target: ModelTarget) => {
     try {
       const r = await checkModelConnection(target);
-      setStatuses((prev) => ({ ...prev, [target]: r }));
+      setAgent(r);
       return r;
     } catch (e: any) {
       const r: ModelConnection = {
@@ -30,7 +28,7 @@ export function useModelStatus() {
         model: "",
         checked_at: Math.floor(Date.now() / 1000),
       };
-      setStatuses((prev) => ({ ...prev, [target]: r }));
+      setAgent(r);
       return r;
     }
   }, []);
@@ -40,7 +38,7 @@ export function useModelStatus() {
     setChecking(true);
     setCheckingTarget("all");
     try {
-      await Promise.all([refreshOne("mineru"), refreshOne("agent")]);
+      await refreshOne("agent");
       lastAt.current = Date.now();
     } finally {
       if (id === seq.current) {
@@ -70,8 +68,7 @@ export function useModelStatus() {
   }, [refresh]);
 
   return {
-    mineru: statuses.mineru,
-    agent: statuses.agent,
+    agent,
     checking,
     checkingTarget,
     refresh,

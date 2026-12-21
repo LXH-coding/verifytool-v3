@@ -1,7 +1,7 @@
 # 通用核对工具 v3 — 配置驱动的归一化 / 字段识别 / 校验 / 对齐规则
 # 所有业务字段规则在这里配置，不在 Python 代码里写死。
-# 文档解析：规则/文本层 → MinerU（OCR 文本）→ Qwen（结构化表头/行）双通道交叉校验。
-version: 2
+# 文档解析：规则/文本层 → 本地 OCR（RapidOCR）主解析 → Qwen（结构化复核/兜底）交叉校验。
+version: 3
 
 fields:
   name:
@@ -119,31 +119,24 @@ limits:
     overlap: 96
     segment_max_side: 2000
   model_image_max_side: 1600
-  # 模型侧单图上限（MinerU 官方要求单图 <3500×3500、<10MiB）
+  # Qwen 侧单图 data URL 字节上限
   model_segment_max_bytes: 9437184
 
 document:
   render_dpi: 300
   image_max_side: 6000
-  segment_max_side: 2400      # 每段最长边（同时满足 MinerU <3500 与 Qwen 清晰度）
+  segment_max_side: 2400      # 每段最长边（兼顾 Qwen 清晰度与单图体积）
   segment_max_height: 420     # 每段显示高度目标（密集表格按行带切段，避免小字误读/超时）
   concurrency: 4
   agent_max_tokens: 8192
 
-mineru:
-  # MinerU2.5-Pro-1.2B（OpenAI 兼容 /v1/chat/completions；模型/密钥从 model_defaults.json 读取）
-  enabled: true
-  # 官方默认任务提示（带前导换行）；实测该内网部署只输出纯文本行，不返回 Markdown/HTML
-  prompt: "\nTable Recognition:"
-  system_prompt: "You are a helpful assistant."
-  temperature: 0.0
-  presence_penalty: 1.0
-  frequency_penalty: 0.005
-  max_tokens: 2048
-  timeout_seconds: 280
-  max_retries: 1
-  # 与 Qwen 结构化结果做确定性交叉校验（未命中/冲突降级待确认）
-  crosscheck: true
+ocr:
+  # 本地 OCR 为主解析路径；Qwen 按段结构化重读并交叉校验（低置信/风险页复核、本地 OCR 失败兜底）
+  always_crosscheck: false    # 安全模式：开启后所有本地 OCR 结果都与 Qwen 交叉校验（不可用则降级 0.60）
+  review_low_ratio: 0.25      # 低置信记录占比 ≥ 该值时触发 Qwen 复核
+  review_on_no_grid: true     # 无表格线页触发 Qwen 复核
+  review_on_no_header: true   # 无表头/续页列重映射页触发 Qwen 复核
+  review_on_column_risk: true # 串列/列重映射/无效字段等列风险页触发 Qwen 复核
 
 model:
   # 连接配置（base_url/model/api_key）来自 model_defaults.json（gitignore，随安装包内置）

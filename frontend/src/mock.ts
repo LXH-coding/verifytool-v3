@@ -11,7 +11,7 @@ const fv = (raw: string, source = "rule", confidence = 1.0, valid: boolean | nul
 
 const rec = (row_no: number, name: string, account: string, amount: string, source = "rule", conf = 1.0): RowRecord => ({
   row_no,
-  page: source === "mineru" ? Math.ceil(row_no / 18) : null,
+  page: source === "ocr" ? Math.ceil(row_no / 18) : null,
   src_file: "",
   fields: {
     name: fv(name, source, conf, null),
@@ -61,7 +61,7 @@ export async function mockRpc<T = any>(method: string, params: Record<string, an
           row_count: 32, pages: 1,
         }
       : {
-          path: params.path, name: "示例.pdf", kind: "pdf", source: "mineru", sheet: "", sheet_name: "",
+          path: params.path, name: "示例.pdf", kind: "pdf", source: "ocr", sheet: "", sheet_name: "",
           columns: PDF_COLS, field_col: { name: "授课师资", account: "银行账号", amount: "税后金额" },
           sheets: [], row_count: 32, pages: 2,
         };
@@ -97,15 +97,15 @@ export async function mockRpc<T = any>(method: string, params: Record<string, an
     return inf as unknown as T;
   }
   if (method === "compare") {
-    const r1 = rec(1, "白真智", "6226090100262290", "5900", "mineru", 0.99);
+    const r1 = rec(1, "白真智", "6226090100262290", "5900", "ocr", 0.99);
     const r2 = rec(1, "白真智", "6226090100262290", "5900", "rule", 1.0);
-    const r3a = rec(2, "于延俊", "6217000010033455851", "5900", "mineru", 0.99);
+    const r3a = rec(2, "于延俊", "6217000010033455851", "5900", "ocr", 0.99);
     const r3b = rec(2, "于延俊", "6217000010033455851", "5900", "rule", 1.0);
-    const r4a = rec(3, "雷汉文", "6214850202907611", "8000", "mineru", 0.62);
+    const r4a = rec(3, "雷汉文", "6214850202907611", "8000", "ocr", 0.62);
     const r4b = rec(3, "雷汉文", "6214850202907611", "8100", "rule", 1.0);
-    const r5a = rec(4, "田野", "6222020302030187587", "400", "mineru", 0.99);
+    const r5a = rec(4, "田野", "6222020302030187587", "400", "ocr", 0.99);
     const r5b = rec(4, "田野", "6222020302030187587", "400", "rule", 1.0);
-    const r6a = rec(5, "王征", "6217003320055528478", "1200", "mineru", 0.99);
+    const r6a = rec(5, "王征", "6217003320055528478", "1200", "ocr", 0.99);
     const res: CompareResult = {
       items: [
         { status: "ok", reason: "", score: 1, row_file2: 1, file1: r1, file2: r2, diff_fields: {}, pair_method: "key" },

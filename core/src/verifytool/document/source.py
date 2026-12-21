@@ -5,8 +5,8 @@
 - PyMuPDF 渲染 PDF 页面为 PIL Image；
 - 长图切分（``split_long_image`` / ``guard_no_whole_long_image``，沿用 v2 语义）；
 - 行带切分（``split_page_segments``）：检测水平表格线/空白行，把密集宽页按行切成
-  多段（每段整边缩放到 ``document.segment_max_side``），既满足 MinerU <3500px 限制，
-  又避免整页缩小后小字被模型误读；
+  多段（每段整边缩放到 ``document.segment_max_side``），避免整页缩小后小字被
+  Qwen 误读，并控制单段图片体积；
 - 编码为 ``data:image/png;base64,...``（超过字节上限自动转 JPEG/继续缩放）。
 """
 from __future__ import annotations

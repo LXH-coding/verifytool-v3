@@ -39,7 +39,7 @@ def load_config(overrides: dict | None = None) -> dict:
 
 
 def load_model_defaults() -> dict:
-    """读取内置模型连接配置（base_url / model / mineru_model / agent_model / api_key）。
+    """读取内置模型连接配置（base_url / model / agent_model / api_key）。
 
     优先级（高→低）：
     1. 环境变量 VERIFYTOOL_MODEL_DEFAULTS 指向的 json

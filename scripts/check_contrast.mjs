@@ -84,7 +84,7 @@ add("info-text on info-bg", T.infoText, T.infoBg);
 // 来源标签
 add("src-rule", T.srcRuleFg, T.srcRuleBg);
 add("src-text", T.srcTextFg, T.srcTextBg);
-add("src-mineru", T.srcOcrFg, T.srcOcrBg);
+add("src-ocr", T.srcOcrFg, T.srcOcrBg);
 add("src-model", T.srcModelFg, T.srcModelBg);
 // 表头 / toast
 add("label-2 on th", T.label2, T.th);

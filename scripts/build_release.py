@@ -3,11 +3,12 @@
 用法（仓库根目录）：
     python scripts/build_release.py [--notes "更新说明"] [--notes-file notes.md]
                                     [--skip-sidecar] [--skip-frontend] [--skip-tauri]
-                                    [--installer <已有安装包路径>] [--out-dir release/v3.0.0]
+                                    [--installer <已有安装包路径>] [--out-dir release/v3.0.1]
                                     [--repo owner/name] [--key .secrets/update_ed25519_private.pem]
 
 产物（默认 `release/v<version>/`）：
-- 通用核对工具_<version>_x64-setup.exe（NSIS 用户级安装包，仅此一种安装形态）
+- verifytool_<version>_x64-setup.exe（NSIS 用户级安装包，仅此一种安装形态；Tauri 构建产物原名
+  通用核对工具_<version>_x64-setup.exe，因 GitHub Releases 会将非 ASCII 资产名替换为下划线，发布时转为 ASCII 资产名）
 - SHA256SUMS
 - latest.json（含 version/notes/url/assets/signed{sums,sig}）
 

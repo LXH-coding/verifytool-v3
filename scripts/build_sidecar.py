@@ -2,7 +2,9 @@
 
 用法：python scripts/build_sidecar.py
 产物：dist/verifytool-sidecar/verifytool-sidecar.exe + _internal/
-体积控制：不加 pandas/matplotlib/scipy/PySide6；v3 不再打包本地 OCR（rapidocr/onnxruntime/opencv/numpy）。
+体积控制：不加 pandas/matplotlib/scipy/PySide6；本地 OCR 主解析随包分发
+（rapidocr + onnxruntime + opencv-python-headless + numpy，模型数据由 --collect-data rapidocr 收集），
+并移除未使用的 opencv ffmpeg videoio 插件；System32 CRT 成套覆盖（规避 onnxruntime WinError 1114）。
 """
 import os
 import shutil
@@ -20,8 +22,6 @@ EXCLUDE_MODULES = (
     "pandas", "lxml", "jinja2", "markupsafe", "dateutil", "tzdata",
     "matplotlib", "scipy", "tkinter", "PyQt5", "PySide6", "PySide2",
     "IPython", "jupyter", "notebook", "pytest",
-    # v3 文档解析走内网 MinerU，本地 OCR 栈必须彻底排除
-    "cv2", "numpy", "rapidocr", "onnxruntime",
 )
 
 CRT_DLLS = ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll",
@@ -45,6 +45,7 @@ def run_pyinstaller():
         "--onedir", "--console", "--name", OUT_NAME,
         "--distpath", DIST, "--workpath", BUILD, "--specpath", BUILD,
         "--paths", os.path.join(CORE, "src"),
+        "--collect-data", "rapidocr",
         "--add-data", f"{os.path.join(CORE, 'src', 'verifytool', 'config', 'defaults.yaml')}{os.pathsep}verifytool/config",
     ]
     for mod in EXCLUDE_MODULES:
@@ -74,6 +75,23 @@ def overwrite_crt():
     print(f"CRT 成套覆盖：写入 {len(targets)} 个目录共 {count} 个文件")
 
 
+def prune_unused():
+    """删减体积：本项目不做视频解码，可移除 opencv 的 ffmpeg videoio 插件（约 68MB）。"""
+    internal = os.path.join(DIST, OUT_NAME, "_internal")
+    cv2_dir = os.path.join(internal, "cv2")
+    removed = []
+    if os.path.isdir(cv2_dir):
+        for f in os.listdir(cv2_dir):
+            low = f.lower()
+            if low.startswith("opencv_videoio_ffmpeg") and low.endswith(".dll"):
+                try:
+                    os.remove(os.path.join(cv2_dir, f))
+                    removed.append(f)
+                except OSError:
+                    pass
+    print(f"prune: 移除 {len(removed)} 个未使用的 opencv ffmpeg DLL {removed}")
+
+
 def report_size():
     app_dir = os.path.join(DIST, OUT_NAME)
     total = 0
@@ -86,6 +104,7 @@ def report_size():
 def main():
     run_pyinstaller()
     overwrite_crt()
+    prune_unused()
     report_size()
     print("sidecar 打包完成")
 

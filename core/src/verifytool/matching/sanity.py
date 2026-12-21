@@ -36,6 +36,11 @@ def check_extraction(diags, label="文件1"):
         if dropped:
             out.append((INFO, f"{label} 有 {dropped} 行因为姓名/账号/金额都没能识别出来"
                               f"而跳过，可在原文件里核对这几行。"))
+        failed = list(d.get("failed_pages") or [])
+        if failed:
+            out.append((WARN, f"{label} 第 {'、'.join(str(p) for p in failed)} 页本地 OCR "
+                              f"识别失败（无有效数据行），该页记录可能缺失或已由模型降级补齐，"
+                              f"请翻看原文件确认。"))
     return out
 
 

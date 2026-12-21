@@ -505,7 +505,7 @@ kbd {
 .src-tag { border-radius: 5px; padding: 1px 5px; font-size: 10px; font-weight: 600; line-height: 14px; }
 .src-rule { background: #e8eef7; color: #1e4a7a; }
 .src-text { background: #e8eef2; color: #2f5266; }
-.src-mineru { background: #fdf1dc; color: #82500a; }
+.src-ocr { background: #fdf1dc; color: #82500a; }
 .src-model { background: #f0e9fd; color: #5a3bb5; }
 .bar { display: inline-block; width: 44px; height: 4px; border-radius: 999px; background: rgba(120, 120, 128, 0.22); overflow: hidden; }
 .bar > span { display: block; height: 100%; border-radius: 999px; background: var(--ok-text); }
@@ -585,7 +585,7 @@ kbd {
   }
 }
 
-/* ---------- v3：双模型卡片 ---------- */
+/* ---------- v3：单 Qwen 模型卡片 ---------- */
 .model-row { padding: 9px 0 8px; border-top: 1px solid var(--separator); }
 .model-row:first-of-type { border-top: none; }
 .model-row-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; }

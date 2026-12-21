@@ -1,4 +1,4 @@
-"""stdio JSON-lines RPC 协议测试（真实子进程 sidecar，无 OCR）。"""
+"""stdio JSON-lines RPC 协议测试（真实子进程 sidecar，不启动本地 OCR / 不调用真实模型）。"""
 import json
 import os
 import subprocess
@@ -8,6 +8,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.dirname(HERE)
 V2 = os.path.dirname(CORE)
 V1 = os.path.join(os.path.dirname(V2), "课酬支付信息核对")
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
 
 ok = []
 
@@ -40,16 +46,23 @@ def main():
 
     try:
         r = call("1", "ping")
-        check("ping 返回 pong 且版本 3.0.0",
+        check("ping 返回 pong 且版本 3.0.1",
               r.get("ok") and r["result"].get("pong") is True
-              and r["result"].get("version") == "3.0.0", str(r.get("result")))
+              and r["result"].get("version") == "3.0.1", str(r.get("result")))
 
         r = call("2", "model_info")
         mi = r.get("result") or {}
-        check("model_info 返回双模型配置且不含明文 key",
-              r.get("ok") and "api_key" not in json.dumps(mi).lower().replace("has_api_key", "")
-              and bool(mi.get("mineru_model")) and bool(mi.get("agent_model")),
-              str(mi)[:160])
+        mi_text = json.dumps(mi, ensure_ascii=False)
+        check("model_info 仅返回 Qwen 字段（agent_model/model/base_url/has_api_key）",
+              r.get("ok") and set(mi.keys()) == {"configured", "base_url", "model",
+                                                 "agent_model", "has_api_key"}
+              and "mineru_model" not in mi_text.lower()
+              and bool(mi.get("agent_model")) and mi.get("model") == mi.get("agent_model"),
+              str(sorted(mi.keys())))
+        check("model_info 不含明文 api_key（仅 has_api_key 布尔标记）",
+              "api_key" not in mi and isinstance(mi.get("has_api_key"), bool)
+              and "unit-test" not in mi_text,
+              str(sorted(mi.keys())))
 
         xlsx = os.path.join(V1, "8067课酬支付-吴美贤36290.xlsx")
         if os.path.isfile(xlsx):
@@ -84,10 +97,11 @@ def main():
             r = call("5", "compare", {
                 "file1": [xlsx], "file2": [xlsx],
                 "record_key": ["account"], "use_ai": False,
-                "cfg_overrides": {"thresholds": {"confidence_low": 0.8}},
+                "cfg_overrides": {"thresholds": {"confidence_low": 0.8},
+                                  "ocr": {"always_crosscheck": True}},
             })
             s = (r.get("result") or {}).get("summary") or {}
-            check("compare xlsx×xlsx 32/32 一致且合计对平",
+            check("compare xlsx×xlsx 32/32 一致且合计对平（cfg_overrides 含 ocr 段可合并）",
                   r.get("ok") and s.get("total") == 32 and s.get("ok") == 32 and
                   s.get("file1_amount_total") == "36290" and s.get("file2_amount_total") == "36290",
                   str(s))

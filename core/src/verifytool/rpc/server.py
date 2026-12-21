@@ -1,4 +1,4 @@
-"""stdio JSON-lines RPC 服务端（Tauri sidecar 协议，v3 双模型）。
+"""stdio JSON-lines RPC 服务端（Tauri sidecar 协议，v3 单模型 Qwen）。
 
 协议：
 - 请求（stdin）：{"id": "...", "method": "...", "params": {...}}
@@ -6,14 +6,14 @@
                 或 {"id": "...", "ok": false, "error": {"code","message","details"}}
 - 模型桥接（双向）：
   Python → stdout: {"type": "ai_request", "id": "ai-...",
-                    "payload": {"messages": [...], "max_tokens": N, "target": "mineru|agent",
+                    "payload": {"messages": [...], "max_tokens": N, "target": "agent",
                                 "temperature": 0, ...}}
   Rust   → stdin : {"type": "ai_response", "id": "ai-...", "ok": true,
                     "result": {"content": "...", "finish_reason": "stop",
                                "usage": {...}, "model": "...", "elapsed": 1.2}}
 - 事件：{"event": "...", "payload": {...}}
 
-并发：文档解析会并行发起多个模型请求；后台读线程统一读取 stdin 并把
+并发：Qwen 复核会并行发起多个模型请求；后台读线程统一读取 stdin 并把
 ``ai_response`` 按 id 分发给等待的线程，其余请求进入待处理队列由主循环顺序执行。
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ from ..models import CompareResult
 from ..registry import EXTRACTORS
 from .. import service
 
-VERSION = "3.0.0"
+VERSION = "3.0.1"
 
 
 def _error_obj(e: Exception) -> dict:
@@ -82,7 +82,8 @@ def _preload_modules() -> None:
         service._ensure_imports()
     except Exception:
         pass
-    for mod in ("openpyxl", "xlrd", "pdfplumber", "pymupdf", "PIL.Image"):
+    for mod in ("openpyxl", "xlrd", "pdfplumber", "pymupdf", "PIL.Image",
+                "cv2", "numpy", "onnxruntime"):
         try:
             __import__(mod)
         except Exception:
@@ -170,11 +171,9 @@ class RpcServer:
         if method == "model_info":
             defaults = load_model_defaults()
             agent_model = defaults.get("agent_model") or defaults.get("model") or ""
-            mineru_model = defaults.get("mineru_model") or defaults.get("model") or ""
-            return {"configured": bool(defaults.get("base_url") and (mineru_model or agent_model)),
+            return {"configured": bool(defaults.get("base_url") and agent_model),
                     "base_url": defaults.get("base_url", ""),
                     "model": agent_model,
-                    "mineru_model": mineru_model,
                     "agent_model": agent_model,
                     "has_api_key": bool(defaults.get("api_key"))}
         if method == "extract":
@@ -184,7 +183,8 @@ class RpcServer:
             sheet = params.get("sheet")
             dpi = int(params.get("dpi") or 300)
             use_ai = bool(params.get("use_ai"))
-            if use_ai:
+            always = bool((self.cfg.get("ocr") or {}).get("always_crosscheck", False))
+            if use_ai or always:
                 ext = service.extract_file_with_ai(path, cfg=self.cfg, sheet=sheet,
                                                    dpi=dpi, gateway=self.gateway)
             else:

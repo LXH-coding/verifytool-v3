@@ -42,7 +42,6 @@ export default function SettingsSheet({
     update: { auto_check: true, mode: "confirm", ...(settings.update || {}) },
   });
   const [baseUrl, setBaseUrl] = useState(model?.base_url || "");
-  const [mineruModel, setMineruModel] = useState(model?.mineru_model || "");
   const [agentModel, setAgentModel] = useState(model?.agent_model || model?.model || "");
   const [apiKey, setApiKey] = useState("");
   const [saving, setSaving] = useState(false);
@@ -64,6 +63,7 @@ export default function SettingsSheet({
         ...draft,
         confidence_low: Number(draft.confidence_low),
         record_key: draft.record_key.trim(),
+        ocr_always_crosscheck: draft.ocr_always_crosscheck === true,
         update: {
           auto_check: draft.update?.auto_check ?? true,
           mode: draft.update?.mode ?? "confirm",
@@ -71,7 +71,6 @@ export default function SettingsSheet({
       });
       const m = await saveModelConfig({
         base_url: baseUrl,
-        mineru_model: mineruModel,
         agent_model: agentModel,
         api_key: apiKey || undefined,
       });
@@ -123,16 +122,7 @@ export default function SettingsSheet({
                 />
               </label>
               <label className="set-row col">
-                <span className="set-label">MinerU 模型名（文档解析）</span>
-                <input
-                  className="input"
-                  value={mineruModel}
-                  onChange={(e) => setMineruModel(e.target.value)}
-                  placeholder="MinerU2.5-Pro-1.2B"
-                />
-              </label>
-              <label className="set-row col">
-                <span className="set-label">Qwen 模型名（助手 / 复核）</span>
+                <span className="set-label">Qwen 模型名（复核 / 兜底）</span>
                 <input
                   className="input"
                   value={agentModel}
@@ -177,6 +167,15 @@ export default function SettingsSheet({
                 />
                 <span className="set-help">逗号分隔，如 account 或 account,name；留空按行号对齐并提示风险。</span>
               </label>
+              <div className="set-row col">
+                <span className="set-label">始终用 Qwen 交叉校验（安全模式）</span>
+                <Switch
+                  label="始终用 Qwen 交叉校验（安全模式）"
+                  checked={draft.ocr_always_crosscheck === true}
+                  onChange={(v) => setDraft({ ...draft, ocr_always_crosscheck: v })}
+                />
+                <span className="set-help">开启后所有本地 OCR 结果都会与 Qwen 按段结构化结果交叉校验；冲突或 Qwen 不可用时字段降为 60% 置信，进入待确认队列。</span>
+              </div>
             </div>
           </section>
 

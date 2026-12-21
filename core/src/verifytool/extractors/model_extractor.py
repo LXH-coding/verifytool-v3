@@ -1,13 +1,14 @@
-"""Qwen 视觉模型兜底/复核（v3，去除 OpenCV/numpy 与本地 OCR 依赖）。
+"""Qwen 视觉模型复核/兜底（本地 OCR 为主解析路径，Qwen 负责复核、兜底与解释）。
 
 职责：
-1. 低置信/失败时整块重读（Pillow 切图，Qwen JSON 输出 → 确定性校验）；
-2. 低置信字段裁图重读（document.agent.reread_field）；
-3. 字段映射建议 / 差异解释（只用建议，不改数据）。
+1. 本地 OCR 低置信/风险页/安全模式时按段结构化重读并交叉校验（document.review）；
+2. 本地 OCR 失败时整文件 Qwen 兜底（``extract_with_model``，所有合法字段降级 0.60）；
+3. 低置信字段裁图重读（document.agent.reread_field）；
+4. 字段映射建议 / 差异解释（只用建议，不改数据）。
 
 硬约束：模型输出必须经过 ``validators`` 确定性校验；未通过校验的值拒收
-（valid=False、confidence=0.40）；所有产出 source="model"。
-长图必须切分后才允许发送（``guard_no_whole_long_image`` 硬校验）。
+（valid=False、confidence=0.40）；所有产出 source="model"，未交叉校验的合法字段
+降级为 0.60 待确认。长图必须切分后才允许发送。
 """
 from __future__ import annotations
 
@@ -17,12 +18,10 @@ from ..document.agent import (  # noqa: F401  (对外兼容导出)
     SYSTEM_PROMPT, complete_json, encode_image_data_url, image_message, reread_field,
     reread_table_image,
 )
-from ..document.source import (
-    cap_image_size, guard_no_whole_long_image, open_image, render_page, split_long_image,
-)
 from ..model.gateway import ModelError
 from ..models import Extraction
 from ..parsers import kinds
+from ..parsers.header_map import dedupe_headers, field_indices
 from ..registry import EXTRACTORS
 
 
@@ -71,112 +70,115 @@ def explain_diff(gateway, item: dict, cfg=None) -> str:
 
 
 def needs_model_fallback(extraction: Extraction, cfg: dict | None = None) -> bool:
-    """判断是否触发模型兜底：无记录，或低置信记录占比达阈值。"""
-    cfg = cfg or load_config()
-    mcfg = cfg.get("model") or {}
-    if not mcfg.get("enabled", True) or not mcfg.get("auto_fallback", True):
-        return False
-    if not extraction.records:
-        return True
-    low_thr = float(mcfg.get("fallback_confidence", 0.80))
-    low = 0
-    for r in extraction.records:
-        fvs = [r.fields.get(f) for f in ("name", "account", "amount")]
-        if any(fv is not None and fv.raw.strip() and fv.confidence < low_thr for fv in fvs):
-            low += 1
-    return low / max(1, len(extraction.records)) >= 0.25
+    """是否需要 Qwen 复核/兜底（委托 document.review.qwen_review_reasons）。"""
+    from ..document.review import qwen_review_reasons
+    return bool(qwen_review_reasons(extraction, cfg))
 
 
 def _image_units(path, dpi, cfg):
-    """把图片/PDF 渲染成若干图片块（含长图/密集页切段），返回 [(img, page_no)]。"""
-    from ..document.source import split_page_segments
-    units = []
-    if kinds.is_image(path):
-        img = open_image(path)
-        max_side = int((cfg.get("document") or {}).get("image_max_side", 6000))
-        img = cap_image_size(img, max_side)
-        for i, seg in enumerate(split_page_segments(img, cfg), start=1):
-            units.append((seg["img"], i))
-        return units
-    import pymupdf
-    doc = pymupdf.open(path)
-    try:
-        for pno, page in enumerate(doc, start=1):
-            img = render_page(page, dpi)
-            max_side = int((cfg.get("document") or {}).get("image_max_side", 6000))
-            img = cap_image_size(img, max_side)
-            for seg in split_page_segments(img, cfg):
-                units.append((seg["img"], pno))
-    finally:
-        try:
-            doc.close()
-        except Exception:
-            pass
-    return units
+    """把图片/PDF 渲染成复核单元（含长图/密集页切段），返回 [(img, page)]。"""
+    from ..document.review import render_review_units
+    units = render_review_units(path, dpi, cfg, ocr_units=None)
+    return [(u["img"], u["page"]) for u in units]
 
 
 @EXTRACTORS.register("model")
 def extract_with_model(path, cfg=None, gateway=None, dpi=300, headers_hint=None) -> Extraction:
-    """对图片/PDF 的每个切分段调用 Qwen 重读表格，聚合为一个 Extraction（仅模型，source=model）。"""
+    """本地 OCR 失败时整文件 Qwen 兜底：按段结构化重读并统一降级为待确认（source=model）。"""
+    from ..document.review import read_qwen_units, render_review_units
     cfg = cfg or load_config()
     if gateway is None:
         raise ModelError("未提供模型网关（ModelGateway）")
-    units = _image_units(path, dpi, cfg)
-    all_records, headers, field_map, diags = [], [], {}, []
-    for img, page in units:
-        ext = reread_table_image(gateway, img, headers_hint=headers_hint, cfg=cfg, page=page)
-        if ext.headers and not headers:
-            headers = ext.headers
-            field_map = ext.field_map
-        all_records.extend(ext.records)
-        diags.append(ext.diagnostics)
+    units = render_review_units(path, dpi, cfg, ocr_units=None)
+    if not units:
+        raise ModelError("模型未能从图片中抽取到任何数据行")
+    qres = read_qwen_units(gateway, units, headers_hint=headers_hint, cfg=cfg)
+    all_records = list(qres.get("records") or [])
+    if not all_records:
+        detail = "；".join((qres.get("errors") or [])[:2])
+        raise ModelError("模型未能从图片中抽取到任何数据行"
+                         + (f"（{detail}）" if detail else ""))
+    headers = dedupe_headers([str(h) for h in (qres.get("headers") or []) if str(h).strip()])
+    field_map: dict = {}
+    for fm in qres.get("field_map_by_unit") or []:
+        if isinstance(fm, dict) and any(v is not None for v in fm.values()):
+            field_map = {f: (v if v in headers else None) for f, v in fm.items()}
+            break
+    if not any(v is not None for v in field_map.values()):
+        idxs = field_indices(headers, cfg)
+        field_map = {f: (headers[i] if i is not None and i < len(headers) else None)
+                     for f, i in idxs.items()}
+
+    _confirmed, warn, invalid_conf = _conf(cfg)
+    note = "仅 Qwen 识别（本地 OCR 失败，未交叉校验），已降级待确认"
+    for r in all_records:
+        for _f, fv in (r.fields or {}).items():
+            if fv is None:
+                continue
+            fv.source = "model"
+            if (fv.raw or "").strip():
+                if fv.valid is False:
+                    fv.confidence = min(fv.confidence, invalid_conf)
+                else:
+                    fv.confidence = min(fv.confidence, warn)
+                    if note not in (fv.notes or []):
+                        fv.notes = list(fv.notes or []) + [note]
+        r.source = "model"
+        vals = [r.fields[f].confidence for f in ("name", "account", "amount")
+                if r.fields.get(f) is not None and (r.fields[f].raw or "").strip()]
+        r.confidence = sum(vals) / len(vals) if vals else 0.0
     for i, r in enumerate(all_records, start=1):
         r.row_no = i
         r.src_file = str(path)
-    if not all_records:
-        raise ModelError("模型未能从图片中抽取到任何数据行")
+    # 页数口径与本地 OCR 一致：图片=长图段数；PDF=PDF 总页数（不是 Qwen 切段数）
+    if kinds.is_image(path):
+        from ..document.source import cap_image_size, open_image, split_long_image
+        max_side = int((cfg.get("document") or {}).get("image_max_side", 6000))
+        try:
+            pages = max(1, len(split_long_image(cap_image_size(open_image(path), max_side),
+                                                cfg)))
+        except Exception:
+            pages = max(1, len(units))
+    else:
+        try:
+            import pymupdf
+            doc = pymupdf.open(path)
+            try:
+                pages = max(1, len(doc))
+            finally:
+                doc.close()
+        except Exception:
+            pages = max(1, len({int(u.get("page") or 1) for u in units}))
     confs = [r.confidence for r in all_records if r.confidence > 0]
     return Extraction(
-        path=str(path), kind="image", headers=headers, field_map=field_map,
-        records=all_records, pages=len(units), source="model",
+        path=str(path), kind=("image" if kinds.is_image(path) else "pdf"),
+        headers=headers, field_map=field_map, records=all_records,
+        pages=pages, source="model",
         confidence=(sum(confs) / len(confs) if confs else 0.0),
-        diagnostics={"model_units": diags},
+        diagnostics={
+            "units": len(units), "units_ok": qres.get("units_ok", 0),
+            "units_error": qres.get("units_error", 0),
+            "errors": qres.get("errors") or [],
+            "headers_by_unit": qres.get("headers_by_unit") or [],
+        },
+        diagnostics_extra={
+            "model_fallback": {
+                "reason": "local_ocr_failed", "rows": len(all_records),
+                "units_ok": qres.get("units_ok", 0),
+                "units_error": qres.get("units_error", 0),
+            },
+        },
     )
 
 
-def apply_model_fallback(base: Extraction, path, cfg, gateway, dpi=300) -> Extraction:
-    """低置信/失败时用 Qwen 复核：只填补低置信字段，不覆盖确定性高置信结果。"""
-    cfg = cfg or load_config()
-    try:
-        model_ext = extract_with_model(path, cfg=cfg, gateway=gateway, dpi=dpi,
-                                       headers_hint=base.headers)
-    except Exception as e:
-        base.diagnostics_extra = dict(base.diagnostics_extra or {})
-        base.diagnostics_extra["model_fallback_error"] = f"{type(e).__name__}: {e}"
-        return base
-    low_thr = float((cfg.get("thresholds") or {}).get("confidence_low", 0.80))
-    if not base.records:
-        model_ext.diagnostics_extra = dict(model_ext.diagnostics_extra or {})
-        model_ext.diagnostics_extra["model_fallback"] = "document_no_rows"
-        return model_ext
-    n = min(len(base.records), len(model_ext.records))
-    patched = 0
-    for i in range(n):
-        b, m = base.records[i], model_ext.records[i]
-        for field in ("name", "account", "amount"):
-            bf = b.fields.get(field)
-            mf = m.fields.get(field)
-            if not mf or not mf.raw.strip():
-                continue
-            if mf.valid is False or mf.confidence <= 0:
-                continue
-            if bf is None or not bf.raw.strip() or bf.confidence < low_thr:
-                mf.notes = list(mf.notes or []) + ["Qwen 复核补充"]
-                b.fields[field] = mf
-                patched += 1
-        vals = [b.fields[f].confidence for f in ("name", "account", "amount")
-                if b.fields.get(f) and b.fields[f].raw.strip()]
-        b.confidence = sum(vals) / len(vals) if vals else b.confidence
-    base.diagnostics_extra = dict(base.diagnostics_extra or {})
-    base.diagnostics_extra["model_fallback"] = {"patched_fields": patched}
-    return base
+def _conf(cfg: dict) -> tuple[float, float, float]:
+    mcfg = cfg.get("model") or {}
+    return (float(mcfg.get("confidence_confirmed", 0.90)),
+            float(mcfg.get("confidence_warn", 0.60)),
+            float(mcfg.get("confidence_invalid", 0.40)))
+
+
+def apply_model_fallback(base: Extraction, path, cfg, gateway, dpi=300, progress=None) -> Extraction:
+    """低置信/风险页/安全模式时用 Qwen 复核（委托 document.review.review_extraction）。"""
+    from ..document.review import review_extraction
+    return review_extraction(base, path, cfg, gateway, dpi=dpi, progress=progress)

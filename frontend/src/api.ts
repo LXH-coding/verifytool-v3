@@ -48,7 +48,7 @@ export async function getSettings(): Promise<AppSettings> {
     return {
       minimize_to_tray: true, close_to_tray: true, autostart: false,
       hotkey_enabled: true, hotkey: "Alt+Space", confidence_low: 0.8,
-      record_key: "account",
+      record_key: "account", ocr_always_crosscheck: false,
       update: { auto_check: true, mode: "confirm" },
       last_update_check: 0,
     };
@@ -67,7 +67,6 @@ export async function getModelConfig(): Promise<ModelConfig> {
       base_url: "http://10.123.3.10:30552/v1/chat/completions",
       model: "Qwen3.8-27B",
       agent_model: "Qwen3.8-27B",
-      mineru_model: "MinerU2.5-Pro-1.2B",
       has_api_key: true,
       api_key_masked: "apikey…5701",
     };
@@ -79,7 +78,6 @@ export async function saveModelConfig(cfg: {
   base_url?: string;
   model?: string;
   agent_model?: string;
-  mineru_model?: string;
   api_key?: string;
 }): Promise<ModelConfig> {
   if (!isTauri) return getModelConfig();
@@ -91,10 +89,10 @@ export async function checkModelConnection(target: ModelTarget = "agent"): Promi
     return {
       target,
       state: "connected",
-      latency_ms: target === "mineru" ? 86 : 18,
+      latency_ms: 18,
       error: null,
       endpoint: "http://10.123.3.10:30552/v1/chat/completions",
-      model: target === "mineru" ? "MinerU2.5-Pro-1.2B" : "Qwen3.8-27B",
+      model: "Qwen3.8-27B",
       checked_at: Math.floor(Date.now() / 1000),
     };
   }
@@ -102,7 +100,7 @@ export async function checkModelConnection(target: ModelTarget = "agent"): Promi
 }
 
 export async function appInfo(): Promise<{ name: string; version: string }> {
-  if (!isTauri) return { name: "通用核对工具", version: "3.0.0" };
+  if (!isTauri) return { name: "通用核对工具", version: "3.0.1" };
   return invoke<{ name: string; version: string }>("app_info");
 }
 
@@ -139,7 +137,7 @@ function mockUpdateSnapshot(): UpdateSnapshot {
     download_path: null,
     progress: null,
     last_checked: 0,
-    current_version: "3.0.0",
+    current_version: "3.0.1",
     pending_on_exit: false,
     can_install: false,
   };

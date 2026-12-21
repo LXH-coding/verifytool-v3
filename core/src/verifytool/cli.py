@@ -24,15 +24,18 @@ def _dump_json(obj, path):
 
 def cmd_extract(args):
     from . import service
+    from .config import load_config
+    cfg = load_config()
+    always = bool((cfg.get("ocr") or {}).get("always_crosscheck", False))
     gateway = None
-    if args.ai:
+    if args.ai or always:
         from .model.http_gateway import make_gateway
         gateway = make_gateway()
     if gateway is not None:
-        ext = service.extract_file_with_ai(args.path, sheet=args.sheet, dpi=args.dpi,
-                                           gateway=gateway)
+        ext = service.extract_file_with_ai(args.path, cfg=cfg, sheet=args.sheet,
+                                           dpi=args.dpi, gateway=gateway)
     else:
-        ext = service.extract_file(args.path, sheet=args.sheet, dpi=args.dpi)
+        ext = service.extract_file(args.path, cfg=cfg, sheet=args.sheet, dpi=args.dpi)
     print(f"路径: {ext.path}  类型: {ext.kind}  sheet: {ext.sheet_name}")
     print(f"列: {ext.headers}")
     print(f"字段映射: {ext.field_map}")
@@ -53,6 +56,7 @@ def cmd_headers(args):
 
 def cmd_compare(args):
     from . import service
+    from .config import load_config
     from .model.http_gateway import make_gateway
     from .export import export_report
     mapping = None
@@ -65,13 +69,15 @@ def cmd_compare(args):
     record_key = None
     if args.record_key is not None:
         record_key = [k.strip() for k in args.record_key.split(",") if k.strip()]
+    cfg = load_config()
+    always = bool((cfg.get("ocr") or {}).get("always_crosscheck", False))
     use_ai = bool(args.ai) and not args.no_ai
-    gateway = make_gateway() if use_ai else None
+    gateway = make_gateway() if ((use_ai or always) and not args.no_ai) else None
     f1_sheets = {args.file1: args.file1_sheet} if args.file1_sheet else {}
     f2_sheets = {args.file2: args.file2_sheet} if args.file2_sheet else {}
     result = service.compare_files(
         [args.file1], [args.file2], file1_sheets=f1_sheets, file2_sheets=f2_sheets,
-        mapping=mapping, record_key=record_key, dpi=args.dpi,
+        mapping=mapping, record_key=record_key, cfg=cfg, dpi=args.dpi,
         gateway=gateway, use_ai=use_ai,
     )
     for it in result.items:
@@ -108,12 +114,14 @@ def cmd_compare(args):
 def cmd_model_info(_args):
     from .config import load_model_defaults
     d = load_model_defaults()
-    key = d.get("api_key") or ""
+    agent_model = d.get("agent_model") or d.get("model") or ""
+    # 不输出密钥内容（哪怕掩码片段）；只返回是否已配置
     print(json.dumps({
-        "base_url": d.get("base_url"),
-        "model": d.get("model"),
-        "has_api_key": bool(key),
-        "api_key_masked": (key[:6] + "…" + key[-4:]) if len(key) > 10 else ("***" if key else ""),
+        "configured": bool(d.get("base_url") and agent_model),
+        "base_url": d.get("base_url", ""),
+        "model": agent_model,
+        "agent_model": agent_model,
+        "has_api_key": bool(d.get("api_key")),
     }, ensure_ascii=False, indent=2))
     return 0
 

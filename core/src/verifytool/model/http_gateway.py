@@ -1,11 +1,11 @@
 """OpenAI 兼容 Chat Completions HTTP 客户端（stdlib urllib，零额外依赖）。
 
-- 双模型：``target="mineru"`` → MinerU2.5-Pro-1.2B；``target="agent"`` → Qwen3.8-27B；
+- 单模型 Qwen（内网 Qwen3.8-27B，``target="agent"``；保留 target 形参兼容旧调用，
+  任意 target 均使用 agent_model）；
 - 端点/密钥/模型名默认来自内置 model_defaults.json（gitignore，随安装包分发），
   支持环境变量覆盖（VERIFYTOOL_MODEL_BASE_URL / VERIFYTOOL_MODEL_API_KEY /
-  VERIFYTOOL_MODEL_NAME / VERIFYTOOL_MINERU_MODEL）；
-- MinerU 使用 ``max_completion_tokens``（官方推荐），若服务端不支持自动回退
-  ``max_tokens``；兼容 SSE 流式响应（自动汇总 content/finish_reason/usage）；
+  VERIFYTOOL_MODEL_NAME）；
+- 统一使用 ``max_tokens``；兼容 SSE 流式响应（自动汇总 content/finish_reason/usage）；
 - 视觉消息使用 image_url + data URL（base64 图片）；错误信息不含 API Key。
 """
 from __future__ import annotations
@@ -75,11 +75,10 @@ class HttpGateway(ModelGateway):
 
     def __init__(self, base_url=None, api_key=None, model=None,
                  timeout=None, max_retries=None, max_tokens=None,
-                 mineru_model=None, agent_model=None, mineru_timeout=None):
+                 agent_model=None):
         defaults = load_model_defaults()
         cfg = load_config()
         mcfg = cfg.get("model") or {}
-        mincfg = cfg.get("mineru") or {}
         self.base_url = resolve_endpoint(
             base_url or os.environ.get("VERIFYTOOL_MODEL_BASE_URL")
             or defaults.get("base_url") or "")
@@ -88,20 +87,13 @@ class HttpGateway(ModelGateway):
         agent = (agent_model or model or os.environ.get("VERIFYTOOL_MODEL_NAME")
                  or defaults.get("agent_model") or defaults.get("model") or "")
         self.agent_model = agent
-        self.mineru_model = (mineru_model or os.environ.get("VERIFYTOOL_MINERU_MODEL")
-                             or defaults.get("mineru_model") or agent)
         self.model = agent  # 向后兼容旧字段
         self.timeout = float(timeout if timeout is not None else (
             defaults.get("timeout_seconds") or mcfg.get("timeout_seconds") or 90))
-        self.mineru_timeout = float(mineru_timeout if mineru_timeout is not None else (
-            defaults.get("mineru_timeout_seconds") or mincfg.get("timeout_seconds") or 180))
         self.max_retries = int(max_retries if max_retries is not None else (
             mcfg.get("max_retries") or 1))
         self.max_tokens = int(max_tokens if max_tokens is not None else (
             defaults.get("max_tokens") or mcfg.get("max_tokens") or 4096))
-
-    def _model_for(self, target: str) -> str:
-        return self.mineru_model if target == "mineru" else self.agent_model
 
     def _mask(self, text: str) -> str:
         if self.api_key and self.api_key in text:
@@ -140,28 +132,25 @@ class HttpGateway(ModelGateway):
         }
 
     def complete(self, messages: list[dict], **kwargs) -> dict:
-        target = str(kwargs.get("target") or "agent")
-        model_name = self._model_for(target)
+        # 单模型 Qwen：保留 target 形参兼容旧调用，恒用 agent_model + max_tokens
+        target = "agent"
+        model_name = self.agent_model
         if not self.base_url or not model_name:
             raise ModelError("未配置模型端点（model_defaults.json 缺少 base_url / 模型名）")
         max_tokens = int(kwargs.get("max_tokens", self.max_tokens))
-        timeout = self.mineru_timeout if target == "mineru" else self.timeout
+        timeout = self.timeout
         payload = {
             "model": model_name,
             "messages": messages,
             "temperature": kwargs.get("temperature", 0),
             "stream": bool(kwargs.get("stream", False)),
+            "max_tokens": max_tokens,
         }
         for k in ("presence_penalty", "frequency_penalty", "top_p", "seed"):
             if kwargs.get(k) is not None:
                 payload[k] = kwargs[k]
-        if target == "mineru":
-            payload["max_completion_tokens"] = max_tokens
-        else:
-            payload["max_tokens"] = max_tokens
 
         last: ModelError | None = None
-        swapped = False
         for attempt in range(self.max_retries + 1):
             try:
                 return self._post(payload, timeout, target)
@@ -170,18 +159,6 @@ class HttpGateway(ModelGateway):
                     detail = self._mask(e.read().decode("utf-8", errors="replace")[:300])
                 except Exception:
                     detail = ""
-                # 参数不兼容（如 max_completion_tokens / max_tokens 字段名）→ 自动换字段重试
-                if e.code == 400 and not swapped:
-                    if "max_completion_tokens" in payload:
-                        payload.pop("max_completion_tokens", None)
-                        payload["max_tokens"] = max_tokens
-                        swapped = True
-                        continue
-                    if "max_tokens" in payload:
-                        payload.pop("max_tokens", None)
-                        payload["max_completion_tokens"] = max_tokens
-                        swapped = True
-                        continue
                 last = ModelError(f"模型接口返回 HTTP {e.code}：{detail}")
                 if 400 <= e.code < 500 and e.code != 429:
                     break

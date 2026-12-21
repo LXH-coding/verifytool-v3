@@ -6,7 +6,7 @@
 3. 字段映射建议 / 差异解释由 ``extractors.model_extractor`` 复用本模块的 ``complete_json``。
 
 硬约束：模型输出必须经过 ``validators`` 确定性校验；未通过校验的值标 valid=False、
-confidence=0.40（拒收）。高置信字段后续还要由 MinerU 文本交叉校验（见 extract.py）。
+confidence=0.40（拒收）。Qwen 结果由本地 OCR 主解析结果交叉校验（见 review.py）。
 """
 from __future__ import annotations
 
@@ -149,7 +149,7 @@ def build_table_extraction(gateway, resp: dict, table: dict, headers_hint, cfg: 
 
 def reread_table_image(gateway, img, headers_hint=None, cfg: dict | None = None,
                        page: int = 1) -> Extraction:
-    """整段表格图 → Extraction（Qwen 结构化；字段值待 MinerU 文本交叉校验）。"""
+    """整段表格图 → Extraction（Qwen 结构化；字段值待与本地 OCR 结果交叉校验）。"""
     cfg = cfg or load_config()
     if gateway is None:
         raise ModelError("未提供模型网关（ModelGateway）")

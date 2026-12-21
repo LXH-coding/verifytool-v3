@@ -1,16 +1,18 @@
-"""v3 发布产物与 NSIS 安装校验（不依赖本地 OCR）。
+"""v3 发布产物与 NSIS 安装校验（含本地 OCR 依赖与冻结 sidecar 冒烟）。
 
 用法：
-    python scripts/verify_package.py [--release-dir release/v3.0.0] [--no-install]
+    python scripts/verify_package.py [--release-dir release/v3.0.1] [--no-install]
 
 校验项：
 1. 发布目录含 `*-setup.exe`、`SHA256SUMS`、`latest.json`；
 2. `latest.json` 版本 == tauri.conf.json 版本；ed25519 签名（内置公钥）验签通过；
-3. 安装包 SHA-256 == 签名清单 == latest.json assets.sha256；
+3. 安装包 SHA-256 == 签名清单 == latest.json assets.sha256；安装包大小合理（> 80MB，含本地 OCR 依赖）；
 4. 可选：NSIS 静默安装到临时目录（`/S /D=...`，用户级无需管理员），校验目录结构
    （exe / sidecar/verifytool-sidecar.exe / resources/model_defaults.json /
-   resources/update_defaults.json），并确认冻结 sidecar 不含 rapidocr/onnxruntime/cv2/numpy；
-5. 运行冻结 sidecar：ping 返回 3.0.0、model_info 不含明文 Key；
+   resources/update_defaults.json），并确认冻结 sidecar 包含本地 OCR 依赖
+   （rapidocr/onnxruntime/cv2/numpy）与 rapidocr 模型文件（PP-OCRv6_det_small.onnx /
+   PP-OCRv6_rec_small.onnx / ch_ppocr_mobile_v2.0_cls_mobile.onnx）；
+5. 运行冻结 sidecar：ping 返回 tauri.conf.json 版本（3.0.1）、model_info 仅 Qwen 配置且不含明文 Key；
 6. 运行静默卸载并清理临时目录。
 """
 from __future__ import annotations
@@ -92,7 +94,7 @@ def verify_feed(release_dir: str) -> dict:
     disk_sums = open(os.path.join(release_dir, "SHA256SUMS"), encoding="utf-8").read()
     check("SHA256SUMS 文件内容与签名清单一致", disk_sums.strip() == sums_text.strip())
     size_mb = os.path.getsize(installer) / 1048576
-    check("安装包大小合理（> 30MB）", size_mb > 30, f"{size_mb:.1f} MB")
+    check("安装包大小合理（> 80MB，含本地 OCR 依赖）", size_mb > 80, f"{size_mb:.1f} MB")
     return {"ok": ok_sig and sums.get(name) == digest, "installer": installer, "feed": feed, "version": version}
 
 
@@ -148,33 +150,56 @@ def verify_install(installer: str) -> None:
     check("resources/model_defaults.json 已打包", os.path.isfile(os.path.join(install_dir, "resources", "model_defaults.json")))
     check("resources/update_defaults.json 已打包", os.path.isfile(os.path.join(install_dir, "resources", "update_defaults.json")))
     internal = os.path.join(install_dir, "sidecar", "_internal")
-    bad = []
-    for dirpath, dirs, files in os.walk(internal):
-        for n in dirs + files:
-            low = n.lower()
-            if any(k in low for k in ("rapidocr", "onnxruntime", "cv2", "numpy")):
-                bad.append(os.path.join(os.path.relpath(dirpath, internal), n))
-    check("冻结 sidecar 不含本地 OCR 依赖（rapidocr/onnxruntime/cv2/numpy）", not bad, str(bad[:5]))
+    top_entries = set()
+    if os.path.isdir(internal):
+        top_entries = {n.lower() for n in os.listdir(internal)}
+    missing_ocr = [k for k in ("rapidocr", "onnxruntime", "cv2", "numpy") if k not in top_entries]
+    check("冻结 sidecar 含本地 OCR 依赖（rapidocr/onnxruntime/cv2/numpy）", not missing_ocr,
+          f"缺少 {missing_ocr}" if missing_ocr else "")
+    ocr_models = [
+        "PP-OCRv6_det_small.onnx",
+        "PP-OCRv6_rec_small.onnx",
+        "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
+    ]
+    models_dir = os.path.join(internal, "rapidocr", "models")
+    missing_models = [m for m in ocr_models if not os.path.isfile(os.path.join(models_dir, m))]
+    check("冻结 sidecar 含 rapidocr PP-OCRv6 模型文件", not missing_models,
+          f"缺少 {missing_models}" if missing_models else "")
+    expected_version = str(json.load(open(os.path.join(ROOT, "src-tauri", "tauri.conf.json"),
+                                          encoding="utf-8"))["version"])
     try:
         res = rpc_ping(sidecar, os.path.dirname(sidecar))
         ping = res["ping"]
         mi = res["model_info"]
-        check("冻结 sidecar ping 返回 3.0.0", bool(ping.get("ok")) and
-              (ping.get("result") or {}).get("version") == "3.0.0", str(ping)[:100])
-        check("model_info 双模型配置且不含明文 Key",
-              bool(mi.get("ok")) and "api_key" not in json.dumps(mi).lower().replace("has_api_key", "")
-              and bool((mi.get("result") or {}).get("mineru_model"))
-              and bool((mi.get("result") or {}).get("agent_model")), str(mi.get("result"))[:120])
+        check(f"冻结 sidecar ping 返回 {expected_version}", bool(ping.get("ok")) and
+              (ping.get("result") or {}).get("version") == expected_version, str(ping)[:100])
+        mi_result = mi.get("result") or {}
+        mi_dump = json.dumps(mi, ensure_ascii=False).lower()
+        no_plain_key = "api_key" not in mi_dump.replace("has_api_key", "")
+        check("model_info 仅 Qwen 配置（agent_model，无 mineru_model）且不含明文 Key",
+              bool(mi.get("ok")) and no_plain_key
+              and bool(mi_result.get("agent_model"))
+              and "mineru_model" not in mi_result, str(mi_result)[:120])
     except Exception as e:
         check("冻结 sidecar RPC 冒烟", False, str(e)[:120])
         mi = {}
     # 卸载
     uninst = [p for p in glob.glob(os.path.join(install_dir, "*ninstall*.exe"))]
+    check("存在卸载程序", bool(uninst), str([os.path.basename(p) for p in uninst]))
     if uninst:
         subprocess.run(f'"{uninst[0]}" /S', shell=True, timeout=120)
         time.sleep(1.5)
-    check("静默卸载已移除安装目录或仅留残余", not glob.glob(os.path.join(install_dir, "verifytool.exe"))
-          or True)
+        def _main_exes():
+            return [p for p in glob.glob(os.path.join(install_dir, "*.exe"))
+                    if "uninstall" not in os.path.basename(p).lower()]
+        for _ in range(20):
+            if not _main_exes() and not os.path.isfile(sidecar):
+                break
+            time.sleep(0.5)
+        remaining = [os.path.basename(p) for p in _main_exes()]
+        if os.path.isfile(sidecar):
+            remaining.append("sidecar/verifytool-sidecar.exe")
+        check("静默卸载已移除主程序与 sidecar（仅允许残留卸载程序/空目录）", not remaining, str(remaining))
     size = sum(os.path.getsize(os.path.join(dp, f)) for dp, _dn, fn in os.walk(install_dir) for f in fn
                if os.path.isfile(os.path.join(dp, f)))
     print(f"  安装目录大小：{size / 1048576:.1f} MB")

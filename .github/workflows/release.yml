@@ -1,13 +1,14 @@
 name: release
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
 
 permissions:
   contents: write
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
 
 jobs:
   build-windows:
@@ -24,6 +25,13 @@ jobs:
           node-version: "20"
 
       - uses: dtolnay/rust-toolchain@stable
+
+      - name: Read version from tauri.conf.json
+        id: version
+        shell: bash
+        run: |
+          VERSION=$(python -X utf8 -c "import json; print(json.load(open('src-tauri/tauri.conf.json', encoding='utf-8'))['version'])")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Install Python deps
         run: python -m pip install -r core/requirements.txt
@@ -51,17 +59,19 @@ jobs:
           [IO.File]::WriteAllText("$PWD/.secrets/update_ed25519_private.pem", $env:UPDATE_SIGNING_KEY)
 
       - name: Core tests
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
         run: |
-          python core/tests/test_core_contracts.py
-          python core/tests/test_rpc_protocol.py
+          python -X utf8 core/tests/test_core_contracts.py
+          python -X utf8 core/tests/test_rpc_protocol.py
 
       - name: Build signed release
-        run: python scripts/build_release.py --notes "自动构建发布 ${{ github.ref_name }}"
+        run: python -X utf8 scripts/build_release.py --notes "自动构建发布 v${{ steps.version.outputs.version }}"
 
       - name: Publish GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          python scripts/publish_release.py --version "$VERSION" --repo "${{ github.repository }}"
+          python -X utf8 scripts/publish_release.py --version "${{ steps.version.outputs.version }}" --repo "${{ github.repository }}"

@@ -1,8 +1,8 @@
 // 通过 WebView2 远程调试 (CDP) 验证 v3 Tauri 应用（安装版/开发构建均可）：
-//   - 页面渲染、双模型状态卡（MinerU / Qwen）
-//   - 真实 Tauri invoke：app_info / rpc ping / inspect / infer_mapping / compare
-//   - get_model_config（掩码）/ check_model_connection（target=mineru/agent）
-//   - 设置面板「软件更新」区与 update_status
+//   - 页面渲染、单 Qwen 模型状态卡（无 MinerU）
+//   - 真实 Tauri invoke：app_info / rpc ping（3.0.1）/ inspect / infer_mapping / compare
+//   - get_model_config（掩码，仅 Qwen）/ check_model_connection（target=agent）
+//   - 设置面板「软件更新」区、Qwen 模型名与「始终用 Qwen 交叉校验（安全模式）」开关（不含 MinerU）
 //   - 页面截图保存
 // 环境变量：
 //   VERIFYTOOL_EXE        被测 exe（默认 %LOCALAPPDATA%\Programs\通用核对工具 或 src-tauri/target/release）
@@ -104,7 +104,7 @@ async function main() {
     }
     console.log("render text:", JSON.stringify((text || "").slice(0, 200)));
     const renderOk = !!(text && text.includes("选择文件") && text.includes("内网模型")
-      && text.includes("MinerU") && text.includes("Qwen") && text.includes("步骤 1"));
+      && text.includes("Qwen") && !text.includes("MinerU") && text.includes("步骤 1"));
     console.log("render ok:", renderOk);
 
     const info = await cdp.eval("window.__TAURI_INTERNALS__.invoke('app_info', {})");
@@ -130,9 +130,7 @@ async function main() {
     const model = await cdp.eval("window.__TAURI_INTERNALS__.invoke('get_model_config', {})");
     console.log("model config (masked):", JSON.stringify(model));
 
-    const connM = await cdp.eval("window.__TAURI_INTERNALS__.invoke('check_model_connection', {target:'mineru'})");
     const connA = await cdp.eval("window.__TAURI_INTERNALS__.invoke('check_model_connection', {target:'agent'})");
-    console.log("model connection mineru:", JSON.stringify(connM));
     console.log("model connection agent:", JSON.stringify(connA));
 
     const upd = await cdp.eval("window.__TAURI_INTERNALS__.invoke('update_status', {})");
@@ -144,7 +142,7 @@ async function main() {
     for (let i = 0; i < 16; i++) {
       await sleep(500);
       fullText = await cdp.eval("document.body.innerText");
-      if (fullText.includes(expectText) && fullText.includes("MinerU") && fullText.includes("Qwen")) {
+      if (fullText.includes(expectText) && fullText.includes("Qwen") && !fullText.includes("MinerU")) {
         if (EXPECT_MODEL === "connected" || fullText.includes("请登录 Aone 连接内网")) {
           domModelOk = true;
           break;
@@ -156,12 +154,13 @@ async function main() {
     const qwenIconOk = await cdp.eval("(() => { const imgs = Array.from(document.querySelectorAll('img.model-icon')); return imgs.length > 0 && imgs.some((i) => i.complete && i.naturalWidth > 0); })()");
     console.log("qwen icon rendered:", qwenIconOk);
 
-    // 打开设置，确认双模型输入与「软件更新」区渲染
+    // 打开设置，确认单 Qwen 输入、安全模式开关与「软件更新」区渲染，且不含 MinerU
     await cdp.eval(`(() => { const b = Array.from(document.querySelectorAll('button')).find(x => x.textContent.trim() === '设置'); if (b) b.click(); })()`);
     await sleep(600);
     const setText = await cdp.eval("document.body.innerText");
     const settingsOk = !!(setText && setText.includes("软件更新") && setText.includes("检查更新")
-      && setText.includes("MinerU 模型名") && setText.includes("Qwen 模型名") && setText.includes("自动检查"));
+      && setText.includes("Qwen 模型名") && setText.includes("始终用 Qwen 交叉校验")
+      && setText.includes("自动检查") && !setText.includes("MinerU"));
     console.log("settings/update section ok:", settingsOk);
     mkdirSync(path.dirname(SHOT), { recursive: true });
     const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
@@ -174,11 +173,11 @@ async function main() {
       cmp?.summary?.ok === 32 && cmp?.summary?.total === 32 &&
       cmp?.summary?.unmatched === 0 && cmp?.summary?.file2_only === 0
     );
-    const ok = renderOk && pong?.pong === true && pong?.version === "3.0.0" &&
-      String(info?.version || "").startsWith("3.") &&
+    const ok = renderOk && pong?.pong === true && pong?.version === "3.0.1" &&
+      String(info?.version || "") === "3.0.1" &&
       fixtureOk &&
-      model?.has_api_key === true && Boolean(model?.mineru_model) && Boolean(model?.agent_model) &&
-      connM?.state === EXPECT_MODEL && connA?.state === EXPECT_MODEL &&
+      model?.has_api_key === true && Boolean(model?.agent_model) && !("mineru_model" in (model || {})) &&
+      connA?.state === EXPECT_MODEL && connA?.target === "agent" &&
       domModelOk && qwenIconOk && settingsOk && upd?.current_version === info?.version;
     console.log(ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
