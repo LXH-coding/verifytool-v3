@@ -60,14 +60,12 @@ print(key.public_key().public_bytes(serialization.Encoding.Raw, serialization.Pu
 | Secret | 内容 |
 |---|---|
 | `UPDATE_SIGNING_KEY` | `.secrets/update_ed25519_private.pem` 的全文（PEM） |
-| `MODEL_DEFAULTS_JSON` | 本机 `src-tauri/resources/model_defaults.json` 的全文（含模型 Key） |
 | `UPDATE_DEFAULTS_JSON` | 本机 `src-tauri/resources/update_defaults.json` 的全文（含只读 Token） |
 
 写入命令示例（值不出现在输出中）：
 
 ```bash
 gh secret set UPDATE_SIGNING_KEY --repo LXH-coding/verifytool-v3 < .secrets/update_ed25519_private.pem
-gh secret set MODEL_DEFAULTS_JSON --repo LXH-coding/verifytool-v3 < src-tauri/resources/model_defaults.json
 gh secret set UPDATE_DEFAULTS_JSON --repo LXH-coding/verifytool-v3 < src-tauri/resources/update_defaults.json
 ```
 
@@ -179,7 +177,6 @@ VERIFYTOOL_UPDATE_FEED=http://127.0.0.1:8765/latest.json "<安装目录>/通用�
 | `VERIFYTOOL_UPDATE_TOKEN` | 覆盖内置只读 Token（不写入日志） |
 | `VERIFYTOOL_UPDATE_FEED` | 使用静态签名 Feed URL（优先于 GitHub API） |
 | `VERIFYTOOL_UPDATE_API_BASE` | 覆盖 GitHub API 根地址（默认 `https://api.github.com`） |
-| `VERIFYTOOL_MODEL_BASE_URL` / `VERIFYTOOL_MODEL_API_KEY` / `VERIFYTOOL_MODEL_NAME` | 覆盖 Qwen 模型端点/Key/模型名（调试） |
 
 ## 7. 卸载与用户数据
 
