@@ -881,7 +881,7 @@ def main():
               and len(p2.get("segments") or []) == 2
               and p2["segments"][1]["seg"] == 2
               and p2["segments"][0]["y0"] == 0 and p2["segments"][0]["y1"] == 40
-              and ext_mix.diagnostics["no_header_pages"] == [2]
+              and ext_mix.diagnostics["no_header_pages"] == []
               and ext_mix.diagnostics["failed_pages"] == []
               and ext_mix.source == "ocr" and ext_mix.pages == 2,
               str({k: p2.get(k) for k in ("rows", "dropped_rows", "segments",
@@ -921,7 +921,7 @@ def main():
               and ext_img.diagnostics["units"] == [
                   {"page": 1, "seg": 1, "y0": 0, "y1": 40, "source": "ocr"},
                   {"page": 2, "seg": 1, "y0": 40, "y1": 80, "source": "ocr"}]
-              and ext_img.diagnostics["no_header_pages"] == [2],
+              and ext_img.diagnostics["no_header_pages"] == [],
               str([(r.page, r.meta) for r in ext_img.records]))
 
         # 扫描段失败：记录 errors + failed_pages，其余段继续
@@ -1484,6 +1484,103 @@ def main():
     finally:
         EXTRACTORS.add("ocr", orig_ocr_ext)
         service.clear_extract_cache()
+
+    print("[18] 无网格长截图 + 续段列复用（不触发 Qwen 复核）")
+    from verifytool.ocr import extract as ox
+    from verifytool.ocr.layout import reuse_prior_columns
+    from verifytool.document.review import qwen_review_reasons
+    from verifytool.models import Extraction as _Ext
+
+    cols0 = [40, 140, 260, 390, 500, 600, 720, 830, 950, 1070]
+    header_texts = ["序号", "预填单号", "收款方账号", "收款方户名", "交易笔数",
+                    "交易金额", "提交时间", "交易类型", "单据来源", "操作"]
+    row_texts = ["□1", "ZJZF2026121600186529", "6228480177102448475", "张宝",
+                 "1", "2400.00", "2026-12-1711:45:44", "跨行转账", "企业财务管理系统", "制单删除"]
+
+    def _mk_items(texts, cy, y0, y1, widths):
+        out = []
+        for cx, text, w in zip(cols0, texts, widths):
+            out.append({"x0": cx - w / 2, "x1": cx + w / 2, "y0": y0, "y1": y1,
+                        "cx": cx, "cy": cy, "text": text, "score": 0.95})
+        return out
+
+    hw = [30, 80, 80, 60, 50, 60, 70, 60, 70, 40]
+    vw = [30, 100, 95, 40, 16, 50, 80, 55, 75, 40]
+    segs_items = [
+        _mk_items(header_texts, 20, 10, 30, hw) + _mk_items(row_texts, 70, 60, 80, vw),
+        _mk_items(row_texts, 20, 10, 30, vw),
+    ]
+    holder = {"items": segs_items[0]}
+    orig = {k: getattr(ox, k) for k in
+            ("deskew", "detect_lines", "image_text_height", "ocr_items",
+             "get_ocr_engine", "get_crop_engine", "_refine_cell_scored")}
+    try:
+        ox.deskew = lambda img: (img, 0.0)
+        ox.detect_lines = lambda img: ([], [])
+        ox.image_text_height = lambda img: 12.0
+        ox.ocr_items = lambda eng, work, scale_back=1.0: list(holder["items"])
+        ox.get_ocr_engine = lambda: None
+        ox.get_crop_engine = lambda: None
+        ox._refine_cell_scored = lambda eng, img, x0, x1, band, fallback, fb_score, field, cfg: (
+            fallback, fb_score or 0.95, False)
+        img_np = np.full((300, 1200, 3), 255, dtype=np.uint8)
+        d1 = ox._new_scan_diag()
+        r1, _t1, c1, fc1 = ox._extract_scan_image(img_np, 1, cfg, prior=None, diag=d1, seg=1)
+        prior = {"columns": c1, "field_col": fc1, "img_w": d1.get("img_w")}
+        holder["items"] = segs_items[1]
+        d2 = ox._new_scan_diag()
+        r2, _t2, c2, fc2 = ox._extract_scan_image(img_np, 2, cfg, prior=prior, diag=d2, seg=1)
+        check("首段无网格（表头稳定推列）不标风险",
+              d1.get("no_grid") is True and d1.get("cols_from_header") == 10
+              and d1.get("header_fields") == 4 and ox._page_risk_flags(d1) == [],
+              str(ox._page_risk_flags(d1)))
+        check("续段无表头：复用上一段列定义（10 列、未丢列）",
+              d2.get("used_prior_columns") is True and d2.get("remap_dropped") == 0
+              and len(c2) == len(c1) == 10
+              and [c["header"] for c in c2] == [c["header"] for c in c1],
+              f"{len(c1)}/{len(c2)} dropped={d2.get('remap_dropped')}")
+        rows2 = r2[0] if r2 else None
+        check("续段金额不被交易笔数吞并（2400.00，而非 12400.00）",
+              rows2 is not None and rows2.fields["amount"].raw == "2400.00"
+              and rows2.raw_cols.get("交易笔数") == "1"
+              and rows2.raw_cols.get("交易金额") == "2400.00",
+              str(rows2.raw_cols if rows2 else None))
+        check("续段风险标记为空（不触发 Qwen）", ox._page_risk_flags(d2) == [],
+              str(ox._page_risk_flags(d2)))
+        m1 = ox._merge_page_diag([d1], 1, [{"seg": 1, "y0": 0, "y1": 300}])
+        m2 = ox._merge_page_diag([d2], 2, [{"seg": 1, "y0": 0, "y1": 300}])
+        flags = {d["page"]: ox._page_risk_flags(d) for d in (m1, m2)}
+        ext_reuse = _Ext(
+            path="no_grid.png", kind="image", headers=[c["header"] for c in c2],
+            field_map={f: (c2[i]["header"] if i is not None else None) for f, i in fc2.items()},
+            records=r2, pages=2, source="ocr",
+            diagnostics={"pages": [m1, m2],
+                         "units": [{"page": 1, "seg": 1, "y0": 0, "y1": 300, "source": "ocr"},
+                                   {"page": 2, "seg": 1, "y0": 0, "y1": 300, "source": "ocr"}],
+                         "no_grid_pages": [p for p, fl in flags.items() if "no_grid" in fl],
+                         "no_header_pages": [p for p, fl in flags.items() if "no_header" in fl],
+                         "column_risk_pages": [p for p, fl in flags.items() if "column_risk" in fl],
+                         "failed_pages": []})
+        check("本场景 qwen_review_reasons 为空（不调用 Qwen）",
+              qwen_review_reasons(ext_reuse, cfg) == [], str(qwen_review_reasons(ext_reuse, cfg)))
+        d_bad = dict(d2)
+        d_bad["remap_dropped"] = 1
+        fl_bad = ox._page_risk_flags(d_bad)
+        d_ng = {"source": "ocr", "no_grid": True, "header_fields": 1, "cols_from_header": 1,
+                "rows": 5, "used_prior_columns": False, "remap_dropped": 0}
+        fl_ng = ox._page_risk_flags(d_ng)
+        check("真正丢列/不可靠无网格仍标风险（column_risk / no_grid / no_header）",
+              "column_risk" in fl_bad and "no_grid" in fl_ng and "no_header" in fl_ng,
+              f"{fl_bad} / {fl_ng}")
+        pc = [{"idx": 0, "interval": (0, 100), "header": "姓名"},
+              {"idx": 1, "interval": (100, 200), "header": "金额"}]
+        rc, p2n, riv = reuse_prior_columns(pc, page_w=400, prior_w=200)
+        check("reuse_prior_columns 按宽度比例缩放并保留列顺序",
+              riv == [(0, 200), (200, 400)] and p2n == {0: 0, 1: 1}
+              and [c["header"] for c in rc] == ["姓名", "金额"], f"{riv} {p2n}")
+    finally:
+        for k, v in orig.items():
+            setattr(ox, k, v)
 
     print(f"\n共 {len(OK) + len(FAILED)} 项，通过 {len(OK)} 项")
     if FAILED:

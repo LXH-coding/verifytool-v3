@@ -240,6 +240,35 @@ def remap_columns(cur_intervals, prior_columns):
     return columns, prior_to_new
 
 
+def reuse_prior_columns(prior_columns, page_w=None, prior_w=None):
+    """无表格线续段：直接沿用上一段列区间（宽度不同按比例缩放）。
+
+    返回 ``(columns, prior_to_new, intervals)``。列定义与顺序 1:1 保留，
+    不丢列、不合并相邻列（避免金额列吞并交易笔数等串列问题）。
+    """
+    scale = 1.0
+    try:
+        if page_w and prior_w and float(prior_w) > 0:
+            scale = float(page_w) / float(prior_w)
+    except (TypeError, ValueError):
+        scale = 1.0
+    columns, prior_to_new, intervals = [], {}, []
+    for pc in sorted(prior_columns or [], key=lambda c: int(c.get("idx", 0))):
+        iv = pc.get("interval") or (0, 0)
+        x0 = int(round(float(iv[0]) * scale))
+        x1 = int(round(float(iv[1]) * scale))
+        if page_w:
+            pw = int(page_w)
+            x0 = max(0, min(pw, x0))
+            x1 = min(pw, max(x0 + 1, x1))
+        idx = len(columns)
+        prior_to_new[int(pc.get("idx", idx))] = idx
+        intervals.append((x0, x1))
+        columns.append({"idx": idx, "interval": (x0, x1),
+                        "header": pc.get("header") or f"第{idx + 1}列"})
+    return columns, prior_to_new, intervals
+
+
 def map_columns(items, band, intervals, cfg=None):
     """表头行内条目按列区间归位 → (columns, field_col)。"""
     cfg = cfg or load_config()

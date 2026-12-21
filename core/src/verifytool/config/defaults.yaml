@@ -134,9 +134,9 @@ ocr:
   # 本地 OCR 为主解析路径；Qwen 按段结构化重读并交叉校验（低置信/风险页复核、本地 OCR 失败兜底）
   always_crosscheck: false    # 安全模式：开启后所有本地 OCR 结果都与 Qwen 交叉校验（不可用则降级 0.60）
   review_low_ratio: 0.25      # 低置信记录占比 ≥ 该值时触发 Qwen 复核
-  review_on_no_grid: true     # 无表格线页触发 Qwen 复核
-  review_on_no_header: true   # 无表头/续页列重映射页触发 Qwen 复核
-  review_on_column_risk: true # 串列/列重映射/无效字段等列风险页触发 Qwen 复核
+  review_on_no_grid: true     # 无表格线且表头/列推导不可靠时触发 Qwen 复核（表头稳定推列 + 续段完整复用列定义不算风险）
+  review_on_no_header: true   # 无表头且无法干净复用上一段列定义时触发 Qwen 复核
+  review_on_column_risk: true # 丢列/串列/无效字段/丢行比例等列风险指标超阈值时触发 Qwen 复核
 
 model:
   # 连接配置（base_url/model/api_key）来自 model_defaults.json（gitignore，随安装包内置）

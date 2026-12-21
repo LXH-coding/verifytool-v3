@@ -24,7 +24,7 @@ from .engine import get_crop_engine, get_ocr_engine, ocr_crop_scored, ocr_items
 from .layout import (
     _band_field_hits, _row_field_hits, build_bands, build_intervals, deskew,
     detect_lines, fallback_grid, find_header_band, intervals_from_header,
-    looks_like_repeat_header, map_columns, remap_columns,
+    looks_like_repeat_header, map_columns, remap_columns, reuse_prior_columns,
 )
 from .long_image import guard_no_whole_long_image, split_long_image
 from .source import (
@@ -191,7 +191,13 @@ def _merge_page_diag(seg_diags: list[dict], page: int,
 
 
 def _page_risk_flags(d: dict) -> list[str]:
-    """扫描页风险标记（仅 source=="ocr" 页；文本层页不参与）。"""
+    """扫描页风险标记（仅 source=="ocr" 页；文本层页不参与）。
+
+    无网格截图/长图续段并不天然是风险：首段能由表头稳定推列
+    （header_fields≥2 且列数≥3），或续段无表头但完整复用上一段列定义
+    （remap_dropped=0 且有数据行）时，视为布局可靠，不触发 Qwen 复核；
+    只有列推导不可靠/丢列/校验或串列指标超阈值时才打风险标记。
+    """
     if not d or d.get("source") != "ocr":
         return []
     flags: list[str] = []
@@ -201,17 +207,29 @@ def _page_risk_flags(d: dict) -> list[str]:
     invalid = int(d.get("invalid_fields", 0) or 0)
     ambiguous = int(d.get("ambiguous_cells", 0) or 0)
     cross = int(d.get("cross_column_items", 0) or 0)
-    if d.get("no_grid"):
+    used_prior = bool(d.get("used_prior_columns"))
+    remap_dropped = int(d.get("remap_dropped", 0) or 0)
+    header_fields = d.get("header_fields")
+    cols_from_header = int(d.get("cols_from_header", 0) or 0)
+    if used_prior:
+        layout_ok = rows > 0 and remap_dropped == 0
+    else:
+        layout_ok = bool(header_fields is not None
+                         and int(header_fields or 0) >= 2
+                         and cols_from_header >= 3)
+    if d.get("no_grid") and not layout_ok:
         flags.append("no_grid")
-    no_header = bool(d.get("used_prior_columns"))
-    if not no_header and d.get("header_fields") is not None:
-        no_header = int(d.get("header_fields") or 0) < 2
+    no_header = False
+    if used_prior:
+        # 续段完整复用上一段列定义是长图/多页常态；仅丢列或无数据行时算风险
+        no_header = remap_dropped > 0 or rows <= 0
+    elif header_fields is not None:
+        no_header = int(header_fields or 0) < 2
     if no_header:
         flags.append("no_header")
     total_rows = rows + dropped + non_person
     col_risk = bool(
-        int(d.get("cols_from_header", 0) or 0) > 0
-        or int(d.get("remap_dropped", 0) or 0) > 0
+        remap_dropped > 0
         or (rows > 0 and invalid / (rows * 3) >= 0.2)
         or (total_rows > 0 and (dropped + non_person) / total_rows >= 0.2)
         or (rows > 0 and ambiguous / (rows * 3) >= 0.1)
@@ -378,6 +396,14 @@ def _extract_scan_image(img, page, cfg, prior=None, diag=None, progress=None, se
         return [], None, [], None
 
     header_band = find_header_band(bands, items, cfg)
+    header_hits = 0
+    if header_band is not None:
+        header_hits = len(_band_field_hits(bands[header_band], items, cfg))
+        if diag is not None:
+            diag["header_fields"] = header_hits
+    # 有上一段列定义时，先校验表头命中；数据行带里的假表头不能用来推列
+    if header_band is not None and prior is not None and header_hits < 2:
+        header_band = None
     if not intervals and header_band is not None:
         intervals = intervals_from_header(
             [it for it in items
@@ -385,19 +411,22 @@ def _extract_scan_image(img, page, cfg, prior=None, diag=None, progress=None, se
             img.shape[1])
         if diag is not None:
             diag["cols_from_header"] = len(intervals)
-    if diag is not None and header_band is not None:
-        diag["header_fields"] = len(_band_field_hits(bands[header_band], items, cfg))
-    if header_band is not None and prior is not None:
-        if len(_band_field_hits(bands[header_band], items, cfg)) < 2:
-            header_band = None
     if header_band is None and prior is not None:
-        columns, p2n = remap_columns(intervals, prior["columns"])
+        if intervals:
+            # 有可靠表格线（或无网格残留区间）时按 x 区间重叠对位
+            columns, p2n = remap_columns(intervals, prior["columns"])
+            dropped = max(0, len(prior.get("columns") or []) - len(columns))
+        else:
+            # 无表格线续段：直接沿用上一段列区间/列定义（1:1 保留，避免串列）
+            columns, p2n, intervals = reuse_prior_columns(
+                prior.get("columns") or [], page_w=img.shape[1],
+                prior_w=prior.get("img_w"))
+            dropped = max(0, len(prior.get("columns") or []) - len(columns))
         field_col = {f: (p2n.get(pi) if pi is not None else None)
                      for f, pi in prior["field_col"].items()}
         if diag is not None:
             diag["used_prior_columns"] = True
-            diag["remap_dropped"] = max(
-                0, len(prior.get("columns") or []) - len(columns))
+            diag["remap_dropped"] = dropped
         if columns:
             if progress:
                 progress("本页无表头行，沿用第一页的列定义")
@@ -585,7 +614,8 @@ def extract_pdf(path, dpi=300, cfg=None, progress=None, source_type=None):
                                    "y1": int(seg.get("y1", 0)), "source": "ocr"})
                 all_units.append((rows, cols or [], fcol or {}, True))
                 if cols and any(v is not None for v in (fcol or {}).values()):
-                    prior = {"columns": cols, "field_col": fcol}
+                    prior = {"columns": cols, "field_col": fcol,
+                             "img_w": int(seg_diag.get("img_w") or 0) or None}
                 if total is not None:
                     declared_total = total
             total_pages = max(1, len(units))
@@ -653,7 +683,8 @@ def extract_pdf(path, dpi=300, cfg=None, progress=None, source_type=None):
                                 "y1": int(seg.get("y1", 0)), "source": "ocr"})
                             all_units.append((rows, cols or [], fcol or {}, True))
                             if cols and any(v is not None for v in (fcol or {}).values()):
-                                prior = {"columns": cols, "field_col": fcol}
+                                prior = {"columns": cols, "field_col": fcol,
+                                         "img_w": int(seg_diag.get("img_w") or 0) or None}
                             if total is not None:
                                 declared_total = total
                         page_diags.append(_merge_page_diag(seg_diags, page_no, segs_meta))
