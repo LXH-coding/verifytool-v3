@@ -200,11 +200,19 @@ def main() -> int:
         installer = find_installer(version)
     if not os.path.isfile(installer):
         raise SystemExit(f"安装包不存在：{installer}")
-    filename = os.path.basename(installer)
-    log(f"v{version} 安装包：{filename}（{os.path.getsize(installer) / 1048576:.1f} MB）")
+    # GitHub Releases 会把非 ASCII 资产名替换为下划线，发布资产统一使用 ASCII 文件名
+    filename = f"verifytool_{version}_x64-setup.exe"
+    log(f"v{version} 安装包：{os.path.basename(installer)} -> {filename}（{os.path.getsize(installer) / 1048576:.1f} MB）")
 
     out_dir = args.out_dir or os.path.join(ROOT, "release", f"v{version}")
     os.makedirs(out_dir, exist_ok=True)
+    # 清理旧版本命名残留的安装包，避免校验/上传歧义
+    for old in glob.glob(os.path.join(out_dir, "*-setup.exe")):
+        if os.path.basename(old) != filename:
+            try:
+                os.remove(old)
+            except OSError:
+                pass
     out_installer = os.path.join(out_dir, filename)
     if os.path.abspath(installer) != os.path.abspath(out_installer):
         shutil.copy2(installer, out_installer)
