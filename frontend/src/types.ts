@@ -87,8 +87,6 @@ export type InspectInfo = {
   sheets: SheetInfo[];
   row_count: number;
   pages: number;
-  fallback?: string;
-  ocr_error?: string;
 };
 
 export type FileItem = {
@@ -114,7 +112,7 @@ export type Mapping = {
 };
 
 export type MapSlotMeta = {
-  source: string; // auto | header | ai | manual | none
+  source: string; // auto | header | manual | none
   confidence: number;
   evidence: string;
 };
@@ -125,28 +123,6 @@ export type InferredMapping = {
   confidence: { file1: Record<FieldKey, number>; file2: Record<FieldKey, number> };
   sources: { file1: Record<FieldKey, string>; file2: Record<FieldKey, string> };
   evidence: { file1: Record<FieldKey, string>; file2: Record<FieldKey, string> };
-  used_ai: boolean;
-  ai_error?: string | null;
-};
-
-export type ModelConfig = {
-  base_url: string;
-  model: string;
-  agent_model?: string;
-  has_api_key: boolean;
-  api_key_masked: string;
-};
-
-export type ModelTarget = "agent";
-
-export type ModelConnection = {
-  target?: ModelTarget | string;
-  state: "connected" | "unreachable" | "error" | "unconfigured";
-  latency_ms: number | null;
-  error: string | null;
-  endpoint: string;
-  model: string;
-  checked_at: number;
 };
 
 export type UpdateRelease = {
@@ -192,13 +168,6 @@ export type AppSettings = {
   hotkey: string;
   confidence_low: number;
   record_key: string;
-  ocr_always_crosscheck: boolean;
-  model?: {
-    base_url?: string;
-    model?: string;
-    agent_model?: string;
-    api_key?: string;
-  };
   update?: UpdateSettings;
   last_update_check?: number;
 };
@@ -228,13 +197,11 @@ export const SOURCE_LABEL: Record<string, string> = {
   rule: "规则",
   text: "文本层",
   ocr: "本地 OCR",
-  model: "Qwen",
 };
 
 export const MAP_SOURCE_LABEL: Record<string, string> = {
   auto: "自动",
   header: "表头",
-  ai: "模型",
   manual: "手动",
   none: "未匹配",
 };

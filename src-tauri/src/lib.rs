@@ -1,10 +1,9 @@
 //! 通用核对工具 v3 — Tauri 桌面壳。
 //!
 //! 职责：窗口/托盘/单实例/全局快捷键/设置；Python sidecar 的启动、超时、日志、
-//! 崩溃重启与退出清理；模型 API 客户端（Rust 侧持有 Key）；前端只通过命令调用。
+//! 崩溃重启与退出清理；自动更新；前端只通过命令调用。
 
 mod clipboard;
-mod model;
 mod settings;
 mod sidecar;
 mod update;
@@ -129,23 +128,6 @@ fn apply_desktop_settings(app: &AppHandle, saved: &Value) {
             let _ = auto.disable();
         }
     }
-}
-
-#[tauri::command]
-fn get_model_config(app: AppHandle) -> Value {
-    model::masked(&app)
-}
-
-#[tauri::command]
-async fn check_model_connection(app: AppHandle, target: Option<String>) -> Value {
-    // 单 Qwen 模型：target 入参保留兼容（旧客户端可能传其他值），恒检查 Qwen
-    let _ = target;
-    model::check_connection(&app, "agent").await
-}
-
-#[tauri::command]
-fn save_model_config(app: AppHandle, cfg: Value) -> Result<Value, String> {
-    model::save_override(&app, &cfg)
 }
 
 #[tauri::command]
@@ -291,9 +273,6 @@ pub fn run() {
             clipboard_read,
             get_settings,
             save_settings,
-            get_model_config,
-            check_model_connection,
-            save_model_config,
             app_info,
             update::update_status,
             update::update_check,

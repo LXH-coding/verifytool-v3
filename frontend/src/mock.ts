@@ -91,8 +91,6 @@ export async function mockRpc<T = any>(method: string, params: Record<string, an
           amount: "表头线索：「税后金额」≈税后金额 / 「付款金额」≈付款金额；内容格式：金额特征 100%",
         },
       },
-      used_ai: false,
-      ai_error: null,
     };
     return inf as unknown as T;
   }

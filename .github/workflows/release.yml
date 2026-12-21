@@ -44,16 +44,14 @@ jobs:
       - name: Write embedded secrets (gitignored)
         shell: pwsh
         env:
-          MODEL_DEFAULTS_JSON: ${{ secrets.MODEL_DEFAULTS_JSON }}
           UPDATE_DEFAULTS_JSON: ${{ secrets.UPDATE_DEFAULTS_JSON }}
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
-          if (-not $env:MODEL_DEFAULTS_JSON -or -not $env:UPDATE_DEFAULTS_JSON -or -not $env:UPDATE_SIGNING_KEY) {
-            Write-Error "缺少仓库 Secrets：MODEL_DEFAULTS_JSON / UPDATE_DEFAULTS_JSON / UPDATE_SIGNING_KEY"
+          if (-not $env:UPDATE_DEFAULTS_JSON -or -not $env:UPDATE_SIGNING_KEY) {
+            Write-Error "缺少仓库 Secrets：UPDATE_DEFAULTS_JSON / UPDATE_SIGNING_KEY"
             exit 1
           }
           New-Item -ItemType Directory -Force -Path src-tauri/resources | Out-Null
-          [IO.File]::WriteAllText("$PWD/src-tauri/resources/model_defaults.json", $env:MODEL_DEFAULTS_JSON)
           [IO.File]::WriteAllText("$PWD/src-tauri/resources/update_defaults.json", $env:UPDATE_DEFAULTS_JSON)
           New-Item -ItemType Directory -Force -Path .secrets | Out-Null
           [IO.File]::WriteAllText("$PWD/.secrets/update_ed25519_private.pem", $env:UPDATE_SIGNING_KEY)

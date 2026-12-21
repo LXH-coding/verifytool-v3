@@ -1,17 +1,16 @@
 import React, { useEffect, useState } from "react";
-import { saveModelConfig, saveSettings } from "../api";
+import { saveSettings } from "../api";
 import { errText, fmtBytes, fmtDateTime } from "../lib";
-import type { AppSettings, ModelConfig, UpdateSnapshot } from "../types";
+import type { AppSettings, UpdateSnapshot } from "../types";
 import { Button, Icon, Switch } from "./ui";
 
 type Props = {
   settings: AppSettings;
-  model: ModelConfig | null;
   appVersion: string;
   update: UpdateSnapshot | null;
   updateChecking: boolean;
   onClose: () => void;
-  onSaved: (s: AppSettings, m: ModelConfig) => void;
+  onSaved: (s: AppSettings) => void;
   onCheckUpdate: () => Promise<void>;
   onDownloadUpdate: () => void;
   onInstallUpdate: (mode: "restart" | "on_exit" | "cancel") => void;
@@ -34,16 +33,13 @@ function updateStatusText(u: UpdateSnapshot | null, checking: boolean): string {
 }
 
 export default function SettingsSheet({
-  settings, model, appVersion, update, updateChecking,
+  settings, appVersion, update, updateChecking,
   onClose, onSaved, onCheckUpdate, onDownloadUpdate, onInstallUpdate,
 }: Props) {
   const [draft, setDraft] = useState<AppSettings>({
     ...settings,
     update: { auto_check: true, mode: "confirm", ...(settings.update || {}) },
   });
-  const [baseUrl, setBaseUrl] = useState(model?.base_url || "");
-  const [agentModel, setAgentModel] = useState(model?.agent_model || model?.model || "");
-  const [apiKey, setApiKey] = useState("");
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
 
@@ -63,18 +59,12 @@ export default function SettingsSheet({
         ...draft,
         confidence_low: Number(draft.confidence_low),
         record_key: draft.record_key.trim(),
-        ocr_always_crosscheck: draft.ocr_always_crosscheck === true,
         update: {
           auto_check: draft.update?.auto_check ?? true,
           mode: draft.update?.mode ?? "confirm",
         },
       });
-      const m = await saveModelConfig({
-        base_url: baseUrl,
-        agent_model: agentModel,
-        api_key: apiKey || undefined,
-      });
-      onSaved(s, m);
+      onSaved(s);
       onClose();
     } catch (e) {
       setMsg(`保存失败：${errText(e)}`);
@@ -106,45 +96,6 @@ export default function SettingsSheet({
 
         <div className="sheet-body">
           <section className="set-section">
-            <div className="set-section-title">内网模型（内置配置，安装即可用）</div>
-            <div className="set-group">
-              <div className="set-row">
-                <span className="set-label">当前密钥</span>
-                <span className="mono muted">{model?.api_key_masked || "（未配置）"}</span>
-              </div>
-              <label className="set-row col">
-                <span className="set-label">Base URL</span>
-                <input
-                  className="input"
-                  value={baseUrl}
-                  onChange={(e) => setBaseUrl(e.target.value)}
-                  placeholder="http://10.123.3.10:30552/v1/chat/completions"
-                />
-              </label>
-              <label className="set-row col">
-                <span className="set-label">Qwen 模型名（复核 / 兜底）</span>
-                <input
-                  className="input"
-                  value={agentModel}
-                  onChange={(e) => setAgentModel(e.target.value)}
-                  placeholder="Qwen3.8-27B"
-                />
-              </label>
-              <label className="set-row col">
-                <span className="set-label">API Key（留空则保持不变）</span>
-                <input
-                  className="input"
-                  type="password"
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder="••••••••"
-                  autoComplete="off"
-                />
-              </label>
-            </div>
-          </section>
-
-          <section className="set-section">
             <div className="set-section-title">比对与对齐</div>
             <div className="set-group">
               <label className="set-row col">
@@ -167,15 +118,6 @@ export default function SettingsSheet({
                 />
                 <span className="set-help">逗号分隔，如 account 或 account,name；留空按行号对齐并提示风险。</span>
               </label>
-              <div className="set-row col">
-                <span className="set-label">始终用 Qwen 交叉校验（安全模式）</span>
-                <Switch
-                  label="始终用 Qwen 交叉校验（安全模式）"
-                  checked={draft.ocr_always_crosscheck === true}
-                  onChange={(v) => setDraft({ ...draft, ocr_always_crosscheck: v })}
-                />
-                <span className="set-help">开启后所有本地 OCR 结果都会与 Qwen 按段结构化结果交叉校验；冲突或 Qwen 不可用时字段降为 60% 置信，进入待确认队列。</span>
-              </div>
             </div>
           </section>
 

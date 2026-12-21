@@ -24,9 +24,7 @@ release/
 logs/
 *.log
 
-# 本地配置与内置模型默认配置（含密钥，绝不入库；构建时打入安装包）
-model_defaults.json
-**/model_defaults.json
+# 本地配置（含密钥，绝不入库；构建时打入安装包）
 update_defaults.json
 **/update_defaults.json
 config.local.json

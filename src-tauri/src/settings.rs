@@ -17,8 +17,6 @@ pub fn defaults() -> Value {
         "hotkey": "Alt+Space",
         "confidence_low": 0.8,
         "record_key": "account",
-        "ocr_always_crosscheck": false,
-        "model": {},
         "update": {
             "auto_check": true,
             "mode": "confirm"
