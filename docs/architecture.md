@@ -98,12 +98,14 @@ inference:  { sample_rows: 200, min_pair_score: 0.55, auto_confidence: 0.55, ...
 
 ## 5. 前端（Apple 浅色 UI）
 
+> 视觉 token、组件状态与 Do's/Don'ts 以项目根 `DESIGN.md` 为准（Apple canonical token + 桌面密度适配层）；所有颜色/圆角/阴影走 `frontend/src/styles.css` 的 `:root` 变量。
+
 - 文件区：表格走 `headers`；PDF/图片直接 `inspect`（本地 OCR 主解析并缓存），卡片显示「正在本地 OCR 识别…」与条数/列数；识别失败直接提示错误。
 - 字段映射：展示 `自动 / 表头 / 手动 / 未匹配` 来源与证据/置信度；「重新自动识别」清空手动标记重跑本地推断。
 - 设置面板：「比对与对齐」（低置信阈值、记录键）、「软件更新」、「桌面集成」；无模型配置项。
 - 字段来源标签：`rule 规则 / text 文本层 / ocr 本地 OCR`。
 - 更新 UI：顶部横幅（发现新版本/下载进度/已下载可安装/退出时安装/失败）+ 设置面板「软件更新」。
-- 样式：延续 v2 主题变量；`.src-ocr`、`.update-banner`、`.update-progress` 等类；配色对比度脚本 37 组全部 ≥ 4.5:1。
+- 样式：Apple 浅色桌面适配——Action Blue `#0066cc`（Focus Blue `#0071e3`）、Parchment `#f5f5f7`、Canvas `#ffffff`、Hairline `#e0e0e0`；卡片白底 + 1px Hairline、无卡片投影；主按钮 Action Blue 胶囊、次按钮 Pearl capsule；分段控件胶囊；圆角仅 5/8/11/18/9999；字阶 14/12/10/17/21/28，字重仅 300/400/600/700；配色对比度脚本 37 组全部 ≥ 4.5:1。
 
 ## 6. 自动更新模块（src-tauri/src/update.rs）
 

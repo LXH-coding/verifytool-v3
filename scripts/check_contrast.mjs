@@ -19,15 +19,15 @@ const ratio = (a, b) => {
 };
 
 const T = {
-  bgGrouped: hex("#f2f2f7"), bgCell: hex("#ffffff"), toolbar: blend([255, 255, 255], 0.88, hex("#f2f2f7")),
-  label: hex("#1c1c1e"), label2: hex("#5c5c64"), label3: hex("#6e6e77"),
-  accentFill: hex("#0071ec"), accentHover: hex("#0062d6"), accentText: hex("#0062ce"),
-  accentTintOnWhite: blend([0, 122, 255], 0.10, hex("#ffffff")),
-  accentTintOnGrouped: blend([0, 122, 255], 0.10, hex("#f2f2f7")),
-  fill2OnWhite: blend([120, 120, 128], 0.11, hex("#ffffff")),
-  fill3OnWhite: blend([120, 120, 128], 0.06, hex("#ffffff")),
-  fill3OnCell: blend([120, 120, 128], 0.06, hex("#ffffff")),
-  th: hex("#f7f7fa"),
+  bgGrouped: hex("#f5f5f7"), bgCell: hex("#ffffff"), toolbar: blend([245, 245, 247], 0.80, hex("#f5f5f7")),
+  label: hex("#1d1d1f"), label2: hex("#333333"), label3: hex("#6e6e73"),
+  accentFill: hex("#0066cc"), accentHover: hex("#0055b3"), accentText: hex("#0066cc"),
+  accentTintOnWhite: blend([0, 102, 204], 0.08, hex("#ffffff")),
+  accentTintOnGrouped: blend([0, 102, 204], 0.08, hex("#f5f5f7")),
+  fill2OnWhite: blend([210, 210, 215], 0.40, hex("#ffffff")),
+  fill3OnWhite: blend([210, 210, 215], 0.24, hex("#ffffff")),
+  fill3OnCell: blend([210, 210, 215], 0.24, hex("#ffffff")),
+  th: hex("#fafafc"),
   okText: hex("#116b33"), okBg: hex("#e7f6ec"),
   diffText: hex("#b3261e"), diffBg: hex("#fdecea"), diffTint: hex("#fffafa"),
   pendingText: hex("#5a3bb5"), pendingBg: hex("#f1ecfd"), pendingTint: hex("#faf9ff"),
@@ -38,8 +38,7 @@ const T = {
   srcRuleBg: hex("#e8eef7"), srcRuleFg: hex("#1e4a7a"),
   srcTextBg: hex("#e8eef2"), srcTextFg: hex("#2f5266"),
   srcOcrBg: hex("#fdf1dc"), srcOcrFg: hex("#82500a"),
-  white: hex("#ffffff"), toastBg: hex("#1c1c1e"),
-  warnFlagBg: hex("#e0a800"), // not used as text
+  white: hex("#ffffff"), toastBg: hex("#272729"),
 };
 
 const pairs = [];
@@ -52,7 +51,7 @@ add("label-2 on bg-cell", T.label2, T.bgCell);
 add("label-2 on bg-grouped", T.label2, T.bgGrouped);
 add("label-2 on toolbar", T.label2, T.toolbar);
 add("label-2 on fill-3 (logbox/code)", T.label2, T.fill3OnCell);
-add("label-2 on fill-2 (chip)", T.label2, blend([120, 120, 128], 0.11, T.bgGrouped));
+add("label-2 on fill-2 (chip)", T.label2, blend([210, 210, 215], 0.40, T.bgGrouped));
 add("label-3 placeholder on white", T.label3, T.bgCell);
 add("label on fill-2 button", T.label, T.fill2OnWhite);
 add("label on chip x hover", T.label, T.fill2OnWhite);

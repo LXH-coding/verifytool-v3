@@ -11,7 +11,7 @@ v3 以**本地 OCR 主解析**（RapidOCR PP-OCRv6 + OpenCV 版面几何）为�
 
 ## 功能
 
-- **Apple 风格浅色界面**：分组卡片、分段控件、原生开关、sheet 设置面板、明细 inspector；配色经 WCAG 对比度脚本验证（37/37 组 ≥ 4.5:1）
+- **Apple 风格浅色界面**：遵循项目根 [DESIGN.md](DESIGN.md) 的 Apple token（Action Blue `#0066cc` 唯一交互强调色、Parchment `#f5f5f7` 分组底、1px Hairline、卡片/按钮无投影、圆角 5/8/11/18/9999）；分组卡片、分段控件、原生开关、sheet 设置面板、明细 inspector；配色经 WCAG 对比度脚本验证（37/37 组 ≥ 4.5:1）
 - 两侧支持：表格（`.xlsx/.xlsm/.xls/.csv`）、PDF（文本层/扫描件）、图片（`.png/.jpg/.bmp/.tif`）；同侧可多选多份自动合并
 - **文档解析流水线（纯本地）**：
   - Excel/CSV：规则抽取（`source=rule`）；
@@ -64,6 +64,7 @@ v3 以**本地 OCR 主解析**（RapidOCR PP-OCRv6 + OpenCV 版面几何）为�
 │  └─ resources/update_defaults.json  # gitignore，构建时打入安装包
 ├─ scripts/                   # build_sidecar/build_release/publish_release/验证脚本
 ├─ docs/                      # architecture.md / update.md
+├─ DESIGN.md                  # Apple 设计规范（品牌 token + 桌面适配层）
 └─ release/ results/          # 发布产物 / 测试输出（gitignore）
 ```
 
