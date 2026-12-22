@@ -24,9 +24,6 @@ export default function DetailInspector({
   const r2 = item.file2;
   const row1 = r1?.row_no ?? "—";
   const row2 = r2?.row_no ?? item.row_file2;
-  const cols1 = Object.keys(r1?.raw_cols || {});
-  const cols2 = Object.keys(r2?.raw_cols || {});
-  const allCols = Array.from(new Set([...cols1, ...cols2]));
 
   return (
     <div className="inspector-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
@@ -102,26 +99,6 @@ export default function DetailInspector({
             );
           })}
         </div>
-
-        {allCols.length > 0 && (
-          <div className="raw-section">
-            <div className="rail-title">原始整行对照</div>
-            <table className="raw-table">
-              <thead>
-                <tr><th>列名</th><th>文件1</th><th>文件2</th></tr>
-              </thead>
-              <tbody>
-                {allCols.map((c) => (
-                  <tr key={c}>
-                    <td>{c}</td>
-                    <td>{r1?.raw_cols?.[c] || "—"}</td>
-                    <td>{r2?.raw_cols?.[c] || (r2 ? "—" : "未找到")}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
       </aside>
     </div>
   );

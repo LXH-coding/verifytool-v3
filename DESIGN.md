@@ -278,13 +278,17 @@ Windows 上 SF Pro 自动回退到 Segoe UI / Microsoft YaHei UI；本项目不�
 - 来源标签（`.src-tag`）：10px/600、5px 圆角、来源色 token。
 - 低置信/差异标记：10px/600 微标签，不得使用 500 字重。
 - 表格行采用 roving tabindex：仅当前行可 Tab 聚焦，↑/↓/Home/End 移动，Enter/Space 打开明细。
+- 行可点击提示：步骤3 说明注明“点击任意结果行查看字段明细”；每行原因列右侧显示中性 chevron，
+  hover/聚焦时变为 `--accent-text`，行 `title` 为“点击查看详情”，sr-only caption 说明可点击/Enter；
+  结果行仍点击打开右侧 `DetailInspector`。
 
 ### 4.7 Sheet / Inspector / Toast
 
 - Sheet 模态：Canvas 底、圆角 18px、1px Hairline、`--shadow-overlay`；标题 17/600；
   设置分组/行沿用 Apple 设置列表节奏（grouped 灰底 + 白行 + Hairline 分隔 + 44px 行）。
 - Inspector 抽屉：右侧 fixed、左圆角 18px、`--shadow-overlay`、背景 Canvas；
-  标题 17/600、字段对照块 1px Hairline + 圆角 11px。
+  标题 17/600、字段对照块 1px Hairline + 圆角 11px；仅展示状态/原因与姓名、账号、金额字段对照，
+  不展示“原始整行对照”表格。
 - Toast：`--color-tile-1` 底 + 白字 + 圆角 11px + `--shadow-overlay`；字号 14px；
   错误 toast 使用 `--diff-text` 底并以 `role="alert"` 播报。
 - Update banner：info/ok/diff 语义色底 + 1px 同色系半透明边框，圆角 18px / 11px；

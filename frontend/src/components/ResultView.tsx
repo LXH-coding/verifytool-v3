@@ -187,7 +187,7 @@ export default function ResultView({
       ) : (
         <div className="table-wrap">
           <table className="result-table">
-            <caption className="sr-only">核对结果明细表（文件1 共 {total} 条）</caption>
+            <caption className="sr-only">核对结果明细表（文件1 共 {total} 条；点击行或按 Enter 查看字段明细）</caption>
             <thead>
               <tr>
                 <th scope="col">状态</th>
@@ -220,6 +220,7 @@ export default function ResultView({
                     key={i}
                     className={`row-${it.status}`}
                     tabIndex={i === activeRow ? 0 : -1}
+                    title="点击查看详情"
                     onClick={() => onPick(it)}
                     onFocus={() => setActiveRow(i)}
                     onKeyDown={(e) => {
@@ -267,8 +268,13 @@ export default function ResultView({
                         low={!!it.diff_fields?.amount?.low_confidence} missing={noFile2}
                       />
                     </td>
-                    <td className="reason" title={it.reason || ""}>
-                      {it.reason || <span className="muted">—</span>}
+                    <td>
+                      <div className="reason-cell">
+                        <span className="reason" title={it.reason || ""}>
+                          {it.reason || <span className="muted">—</span>}
+                        </span>
+                        <Icon name="chevron-down" size={14} className="row-detail-chev" />
+                      </div>
                     </td>
                   </tr>
                 );

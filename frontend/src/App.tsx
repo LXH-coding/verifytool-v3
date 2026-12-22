@@ -877,7 +877,7 @@ export default function App() {
               <div className="section-head-text">
                 <span className="section-step">步骤 3</span>
                 <h2 className="section-title">核对结果</h2>
-                <p className="section-note">以文件1 为主体，文件2 多余记录不列为问题。</p>
+                <p className="section-note">以文件1 为主体，文件2 多余记录不列为问题；点击任意结果行查看字段明细。</p>
               </div>
             </div>
             {result ? (
