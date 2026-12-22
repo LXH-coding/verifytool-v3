@@ -64,7 +64,7 @@ export default function App() {
   const [cancelling, setCancelling] = useState(false);
   const cancelledRef = useRef(false);
   const runIdRef = useRef(0);
-  const [status, setStatus] = useState("请选择文件1（明细表）与文件2（基准侧）");
+  const [status, setStatus] = useState("请选择文件1 与文件2");
   const [fileProgress, setFileProgress] = useState("");
   const [runProgress, setRunProgress] = useState("");
   const [draggingSide, setDraggingSide] = useState<"file1" | "file2" | null>(null);
@@ -353,7 +353,7 @@ export default function App() {
     setSide(items);
     resetResult();
     applyAutoBaseMapping(side === "file1" ? items : other, side === "file2" ? items : other);
-    setStatus(`${side === "file1" ? "文件1" : "文件2"} 已选择 ${items.length} 个文件，可继续拖拽/粘贴或调整映射后点「开始核对」`);
+    setStatus(`${side === "file1" ? "文件1" : "文件2"} 已选择 ${items.length} 个文件`);
 
     setFileProgress("");
     for (const it of fresh) {
@@ -490,7 +490,7 @@ export default function App() {
     applyAutoBaseMapping(side === "file1" ? next : other, side === "file2" ? next : other);
     setStatus(next.length
       ? `${side === "file1" ? "文件1" : "文件2"} 剩余 ${next.length} 个文件`
-      : "请选择文件1（明细表）与文件2（基准侧）");
+      : "请选择文件1 与文件2");
   };
 
   const changeSheet = (side: "file1" | "file2", path: string, sheetName: string) => {
@@ -554,8 +554,12 @@ export default function App() {
         const desc = (side: "file1" | "file2") =>
           FIELD_KEYS.map((f) => `${FIELD_LABEL[f]}=${inf[side]?.[f] ?? "未匹配"}`).join("，");
         pushLog(`自动识别字段映射完成：文件1（${desc("file1")}）/ 文件2（${desc("file2")}）`);
+        setStatus("字段映射已自动识别，可开始核对");
       } catch (e) {
-        if (token === inferToken.current) pushLog(`自动识别字段映射失败：${errText(e)}`);
+        if (token === inferToken.current) {
+          pushLog(`自动识别字段映射失败：${errText(e)}`);
+          setStatus("自动识别字段映射失败，请手动选择列");
+        }
       } finally {
         if (token === inferToken.current) setInferring(false);
       }
@@ -729,15 +733,38 @@ export default function App() {
     setSettings(s);
   };
 
+  const missingMapping = (si: 0 | 1) => FIELD_KEYS
+    .filter((k) => !mapping[k][si])
+    .map((k) => FIELD_LABEL[k]);
+  const startBlockReason = (() => {
+    if (!files1.length || !files2.length) return "请选择文件1 与文件2";
+    if (files1.some((f) => f.loading || f.counting) || files2.some((f) => f.loading || f.counting)) {
+      return "文件读取或识别中…";
+    }
+    if (files1.some((f) => f.error) || files2.some((f) => f.error)) {
+      return "有文件读取失败，请移除或重试";
+    }
+    if (inferring) return "正在自动识别字段映射…";
+    const miss1 = missingMapping(0);
+    const miss2 = missingMapping(1);
+    if (miss1.length || miss2.length) {
+      const parts: string[] = [];
+      if (miss1.length) parts.push(`文件1 ${miss1.join("、")}`);
+      if (miss2.length) parts.push(`文件2 ${miss2.join("、")}`);
+      return `请完成字段映射：${parts.join("；")}`;
+    }
+    return "";
+  })();
+  const hasAnyFile = files1.length > 0 || files2.length > 0;
+
   return (
     <div className="app-shell">
       <header className="toolbar">
         <div className="brand">
           <span className="brand-mark" aria-hidden="true">核</span>
-          <div>
-            <div className="brand-title">{info.name}</div>
-            <div className="brand-sub">v{info.version} · 本地 OCR 主解析 · 自动更新</div>
-          </div>
+          <span className="brand-title">{info.name}</span>
+          <span className="brand-meta">v{info.version}</span>
+          <span className="brand-chip">本地 OCR</span>
         </div>
         <div className="toolbar-right">
           {!isTauri && <span className="preview-flag">浏览器预览（Mock）</span>}
@@ -761,7 +788,7 @@ export default function App() {
               <div className="section-head-text">
                 <span className="section-step">步骤 1</span>
                 <h2 className="section-title">选择文件</h2>
-                <p className="section-note">文件1 是待核对明细，文件2 是基准侧；支持表格 / PDF / 图片，可多份；可拖拽、点击选择，或聚焦后 Ctrl+V 粘贴截图。</p>
+                <p className="section-note">文件1 待核对明细，文件2 基准侧；支持拖拽、点击或 Ctrl+V 粘贴。</p>
               </div>
             </div>
             <div className="intake-grid">
@@ -797,9 +824,7 @@ export default function App() {
               <div className="section-head-text">
                 <span className="section-step">步骤 2</span>
                 <h2 className="section-title">字段映射</h2>
-                <p className="section-note">
-                  已根据表头、列内容和两侧相同值自动推断（本地计算，毫秒级）；可手动调整，改完点「开始核对」生效。
-                </p>
+                <p className="section-note">根据表头与列内容自动推断，可手动调整后开始核对。</p>
               </div>
               <Button
                 size="sm" variant="tinted" icon="refresh"
@@ -809,50 +834,59 @@ export default function App() {
                 {inferring ? "识别中…" : "重新自动识别"}
               </Button>
             </div>
-            <div className="mapping-card">
-              <div className="mapping-head">
-                <span>字段</span>
-                <span>文件1 · 列</span>
-                <span>文件2 · 列</span>
-              </div>
-              {FIELD_KEYS.map((k, fi) => (
-                <div className="mapping-row" key={k}>
-                  <span className="map-label">{FIELD_LABEL[k]}</span>
-                  {([0, 1] as const).map((si) => {
-                    const cols = si === 0 ? firstHeaders(files1) : firstHeaders(files2);
-                    const val = mapping[k][si] ?? "";
-                    const meta = mapMeta[fi]?.[si] || { source: "none", confidence: 0, evidence: "" };
-                    const isManual = manual[fi]?.[si];
-                    const source = isManual ? "manual" : meta.source;
-                      const srcLabel = MAP_SOURCE_LABEL[source] || source;
-                      const showPct = !isManual && source === "auto" && meta.confidence > 0;
-                    return (
-                      <div className="map-cell" key={si}>
-                        <select
-                          className="select"
-                          aria-label={`${FIELD_LABEL[k]} 在文件${si + 1} 的列`}
-                          value={val}
-                          onChange={(e) => setMapCol(k, si, e.target.value)}
-                        >
-                          <option value="">（未映射）</option>
-                          {cols.map((c) => <option key={c} value={c}>{c}</option>)}
-                          {val && !cols.includes(val) && <option value={val}>{val}</option>}
-                        </select>
-                        <div
-                          className={`map-meta src-${source}`}
-                          title={isManual ? "手动选择" : (meta.evidence || "未自动识别")}
-                        >
-                          <span className="map-src">{srcLabel}</span>
-                          {showPct && <span className="map-pct">{pct(meta.confidence)}</span>}
-                          {!isManual && meta.evidence && <span className="map-evidence">{meta.evidence}</span>}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ))}
+            <div className={`mapping-card ${hasAnyFile ? "" : "is-empty"}`}>
+              {!hasAnyFile ? (
+                <div className="mapping-empty">选择两侧文件后自动识别字段映射</div>
+              ) : (
+                <>
+                  <div className="mapping-head">
+                    <span>字段</span>
+                    <span>文件1 · 列</span>
+                    <span>文件2 · 列</span>
+                  </div>
+                  {FIELD_KEYS.map((k, fi) => (
+                    <div className="mapping-row" key={k}>
+                      <span className="map-label">{FIELD_LABEL[k]}</span>
+                      {([0, 1] as const).map((si) => {
+                        const cols = si === 0 ? firstHeaders(files1) : firstHeaders(files2);
+                        const val = mapping[k][si] ?? "";
+                        const meta = mapMeta[fi]?.[si] || { source: "none", confidence: 0, evidence: "" };
+                        const isManual = manual[fi]?.[si];
+                        const source = isManual ? "manual" : meta.source;
+                        const srcLabel = MAP_SOURCE_LABEL[source] || source;
+                        const showPct = !isManual && source === "auto" && meta.confidence > 0;
+                        const showMeta = isManual || source !== "none" || !!meta.evidence;
+                        return (
+                          <div className="map-cell" key={si}>
+                            <select
+                              className="select"
+                              aria-label={`${FIELD_LABEL[k]} 在文件${si + 1} 的列`}
+                              value={val}
+                              onChange={(e) => setMapCol(k, si, e.target.value)}
+                            >
+                              <option value="">（未映射）</option>
+                              {cols.map((c) => <option key={c} value={c}>{c}</option>)}
+                              {val && !cols.includes(val) && <option value={val}>{val}</option>}
+                            </select>
+                            {showMeta && (
+                              <div
+                                className={`map-meta src-${source}`}
+                                title={isManual ? "手动选择" : (meta.evidence || "未自动识别")}
+                              >
+                                <span className="map-src">{srcLabel}</span>
+                                {showPct && <span className="map-pct">{pct(meta.confidence)}</span>}
+                                {!isManual && meta.evidence && <span className="map-evidence">{meta.evidence}</span>}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </>
+              )}
               <div className="actions-row">
-                <Button variant="primary" icon={busy ? undefined : "play"} disabled={busy} onClick={startCheck}>
+                <Button variant="primary" icon={busy ? undefined : "play"} disabled={busy || !!startBlockReason} onClick={startCheck}>
                   {busy ? <><Spinner size={14} /> {cancelling ? "正在取消…" : "核对中…"}</> : result ? "重新核对" : "开始核对"}
                 </Button>
                 {busy && (
@@ -864,7 +898,7 @@ export default function App() {
                   导出核对报告
                 </Button>
                 <span className="status-text" role="status" aria-live="polite">
-                  {status}
+                  {busy ? status : (startBlockReason || status)}
                 </span>
               </div>
               {busy && (
@@ -902,7 +936,7 @@ export default function App() {
               <div className="section-head-text">
                 <span className="section-step">步骤 3</span>
                 <h2 className="section-title">核对结果</h2>
-                <p className="section-note">以文件1 为主体：只关注文件1 哪些记录对不上；文件2 多余记录不列为问题。</p>
+                <p className="section-note">以文件1 为主体，文件2 多余记录不列为问题。</p>
               </div>
             </div>
             {result ? (
@@ -917,10 +951,10 @@ export default function App() {
               />
             ) : (
               <div className="empty-card">
-                <div className="empty-glyph"><Icon name="swap" size={24} /></div>
-                <div className="empty-title">等待开始核对</div>
-                <div className="empty-desc">
-                  选择或拖拽/粘贴两侧文件 → 确认字段映射 → 点击「开始核对」。结果只围绕文件1 展开：一致 / 差异 / 待确认 / 疑似 / 文件2中未找到。
+                <div className="empty-glyph"><Icon name="swap" size={18} /></div>
+                <div>
+                  <div className="empty-title">等待开始核对</div>
+                  <div className="empty-desc">选择两侧文件并确认字段映射后，点击「开始核对」查看逐条结果。</div>
                 </div>
               </div>
             )}

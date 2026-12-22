@@ -47,7 +47,7 @@ export default function FileIntake({
       <div className="intake-head">
         <span className="side-tag">{title}</span>
         <span className="intake-role">{role}</span>
-        <Button size="sm" variant="tinted" icon="folder" onClick={onBrowse} className="intake-browse">
+        <Button variant="tinted" icon="folder" onClick={onBrowse} className="intake-browse">
           浏览…
         </Button>
       </div>
@@ -63,15 +63,15 @@ export default function FileIntake({
         }}
         aria-label={`选择${title}文件`}
       >
-        <span className="drop-plus"><Icon name="plus" size={16} /></span>
+        <span className="drop-plus"><Icon name="plus" size={15} /></span>
         <span className="drop-text">
-          <b>{dragging ? "松开以添加文件" : "点击选择文件，或拖拽到此处"}</b>，也可在卡片内按 <kbd>Ctrl</kbd>+<kbd>V</kbd> 粘贴截图 / 已复制文件
+          <b>{dragging ? "松开以添加文件" : "点击选择或拖拽文件到此处"}</b>，支持 <kbd>Ctrl</kbd>+<kbd>V</kbd> 粘贴
         </span>
       </button>
 
-      <div className="chips" aria-live="polite">
-        {files.length === 0 && <span className="muted footnote">尚未选择文件</span>}
-        {files.map((f) => (
+      {files.length > 0 && (
+        <div className="chips" aria-live="polite">
+          {files.map((f) => (
           <div className={`chip ${f.error ? "chip-bad" : ""}`} key={f.path} title={f.path}>
             <span className="chip-kind">{KIND_LABEL[f.kind] || f.kind.toUpperCase()}</span>
             <span className="chip-name">{f.name}</span>
@@ -118,11 +118,12 @@ export default function FileIntake({
             </button>
           </div>
         ))}
-      </div>
+        </div>
+      )}
 
       <div className="intake-stats">
         {files.length === 0 ? (
-          <span className="stat-empty">支持表格 / PDF / 图片，可多份；数据条数会在这里显示</span>
+          <span className="stat-empty">支持表格 / PDF / 图片 · 可多份</span>
         ) : (
           <>
             <span className="stat-num">
