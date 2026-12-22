@@ -51,13 +51,6 @@ export default function ResultView({
   const file2Only = s.file2_only ?? 0;
   const notes: { level: string; text: string }[] = result.diagnostics?.sanity_notes || [];
 
-  const pendingItems = useMemo(
-    () => items.filter((i) => i.status === "pending"),
-    [items],
-  );
-  const [queueOpen, setQueueOpen] = useState(true);
-  useEffect(() => { setQueueOpen(true); }, [result]);
-
   const statusCounts: Record<string, number> = { diff, pending, suspect, unmatched };
 
   const filtered = useMemo(() => {
@@ -151,45 +144,6 @@ export default function ResultView({
           文件2 合计 <b>{s.file2_amount_total ?? "—"}</b>
         </span>
       </div>
-
-      {pendingItems.length > 0 && (
-        <div className={`pending-queue ${queueOpen ? "is-open" : ""}`}>
-          <button
-            type="button"
-            className="pending-queue-toggle"
-            aria-expanded={queueOpen}
-            onClick={() => setQueueOpen((v) => !v)}
-          >
-            <span className="rail-title">
-              确认队列
-              <span className="queue-count">{pendingItems.length}</span>
-            </span>
-            <Icon name="chevron-down" size={14} className="chev" />
-          </button>
-          {queueOpen && (
-            <div className="pending-queue-list">
-              {pendingItems.map((it, idx) => (
-                <button
-                  type="button"
-                  key={idx}
-                  className="queue-item"
-                  onClick={() => onPick(it)}
-                >
-                  <span className="q-name">
-                    {it.file1?.fields?.name?.raw || it.file1?.fields?.account?.raw || "（无名）"}
-                    {it.file1?.row_no != null && <span className="q-row">第 {it.file1.row_no} 行</span>}
-                  </span>
-                  <span className="q-meta">
-                    低置信字段：{Object.keys(it.diff_fields || {})
-                      .filter((f) => it.diff_fields[f]?.low_confidence)
-                      .map((f) => FIELD_LABEL[f] || f).join("、") || "—"}
-                  </span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
 
       <div className="result-toolbar">
         <Segmented

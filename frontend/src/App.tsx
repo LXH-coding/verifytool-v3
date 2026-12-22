@@ -7,23 +7,16 @@ import {
   updateStatus,
 } from "./api";
 import type {
-  AppSettings, CompareItem, CompareResult, FileItem, InferredMapping, MapSlotMeta,
-  Mapping, SheetInfo, UpdateSnapshot,
+  AppSettings, CompareItem, CompareResult, FileItem, Mapping, SheetInfo, UpdateSnapshot,
 } from "./types";
-import { FIELD_KEYS, FIELD_LABEL, MAP_SOURCE_LABEL, SOURCE_LABEL } from "./types";
-import { baseName, emptyMapping, errText, fmtTime, kindOf, pct } from "./lib";
+import { FIELD_KEYS, FIELD_LABEL, SOURCE_LABEL } from "./types";
+import { baseName, emptyMapping, errText, fmtTime, kindOf } from "./lib";
 import FileIntake from "./components/FileIntake";
 import ResultView, { type ResultTab } from "./components/ResultView";
 import DetailInspector from "./components/DetailInspector";
 import SettingsSheet from "./components/SettingsSheet";
 import UpdateBanner from "./components/UpdateBanner";
 import { Button, Icon, Spinner } from "./components/ui";
-
-const emptyMeta = (): MapSlotMeta[][] =>
-  FIELD_KEYS.map(() => [
-    { source: "none", confidence: 0, evidence: "" },
-    { source: "none", confidence: 0, evidence: "" },
-  ]);
 
 const emptyManual = (): boolean[][] => FIELD_KEYS.map(() => [false, false]);
 
@@ -37,19 +30,10 @@ function headersOf(items: FileItem[]): string[] {
   return first.columns || [];
 }
 
-function metaFromInference(inf: InferredMapping): MapSlotMeta[][] {
-  return FIELD_KEYS.map((f) => (["file1", "file2"] as const).map((side) => ({
-    source: inf.sources?.[side]?.[f] || (inf[side]?.[f] ? "auto" : "none"),
-    confidence: inf.confidence?.[side]?.[f] ?? 0,
-    evidence: inf.evidence?.[side]?.[f] || "",
-  })));
-}
-
 export default function App() {
   const [files1, setFiles1] = useState<FileItem[]>([]);
   const [files2, setFiles2] = useState<FileItem[]>([]);
   const [mapping, setMapping] = useState<Mapping>(emptyMapping());
-  const [mapMeta, setMapMeta] = useState<MapSlotMeta[][]>(emptyMeta);
   const [manual, setManual] = useState<boolean[][]>(emptyManual);
   const manualRef = useRef(manual);
   const mappingRef = useRef(mapping);
@@ -69,7 +53,6 @@ export default function App() {
   const [runProgress, setRunProgress] = useState("");
   const [draggingSide, setDraggingSide] = useState<"file1" | "file2" | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
-  const [logOpen, setLogOpen] = useState(false);
   const logBoxRef = useRef<HTMLDivElement>(null);
   const resultsRef = useRef<HTMLElement>(null);
   const [tab, setTab] = useState<ResultTab>("problems");
@@ -99,9 +82,9 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!logOpen || !logBoxRef.current) return;
+    if (!logBoxRef.current) return;
     logBoxRef.current.scrollTop = logBoxRef.current.scrollHeight;
-  }, [logs, logOpen]);
+  }, [logs]);
 
   useEffect(() => {
     if (!result) return;
@@ -238,7 +221,6 @@ export default function App() {
     const prevMan = manualRef.current;
     const nextM: Mapping = emptyMapping();
     const nextMan = emptyManual();
-    const nextMeta = emptyMeta();
     const sides: [FileItem[], 0 | 1][] = [[f1, 0], [f2, 1]];
     for (const [items, si] of sides) {
       const first = items[0];
@@ -255,10 +237,6 @@ export default function App() {
         if (keepManual) {
           nextM[k][si] = manualVal as any;
           nextMan[fi][si] = true;
-          nextMeta[fi][si] = {
-            source: "manual", confidence: 1,
-            evidence: manualVal ? `手动选择「${manualVal}」` : "未映射",
-          };
         } else {
           nextM[k][si] = (fc?.[k] ?? null) as any;
         }
@@ -266,7 +244,6 @@ export default function App() {
     }
     mappingRef.current = nextM;
     setMapping(nextM);
-    setMapMeta(nextMeta);
     manualRef.current = nextMan;
     setManual(nextMan);
   }, []);
@@ -534,8 +511,6 @@ export default function App() {
           file1_sheets, file2_sheets,
         });
         if (token !== inferToken.current) return;
-        const meta = metaFromInference(inf);
-        setMapMeta(meta);
         const man = manualRef.current;
         const prev = mappingRef.current;
         const next: Mapping = { ...prev };
@@ -581,11 +556,6 @@ export default function App() {
     man[fi][sideIdx] = true;
     manualRef.current = man;
     setManual(man);
-    setMapMeta((m) => m.map((row, i) => row.map((cell, j) => (
-      i === fi && j === sideIdx
-        ? { source: "manual", confidence: 1, evidence: col ? `手动选择「${col}」` : "未映射" }
-        : cell
-    ))));
     setResult(null);
     setDetail(null);
   };
@@ -598,7 +568,6 @@ export default function App() {
     const cleared = emptyManual();
     manualRef.current = cleared;
     setManual(cleared);
-    setMapMeta(emptyMeta());
     setInferNonce((n) => n + 1);
   };
 
@@ -644,7 +613,6 @@ export default function App() {
     cancelledRef.current = false;
     setBusy(true);
     setCancelling(false);
-    setLogOpen(true);
     setRunProgress("");
     setStatus("正在核对…");
     try {
@@ -755,7 +723,6 @@ export default function App() {
     }
     return "";
   })();
-  const hasAnyFile = files1.length > 0 || files2.length > 0;
 
   return (
     <div className="app-shell">
@@ -834,100 +801,74 @@ export default function App() {
                 {inferring ? "识别中…" : "重新自动识别"}
               </Button>
             </div>
-            <div className={`mapping-card ${hasAnyFile ? "" : "is-empty"}`}>
-              {!hasAnyFile ? (
-                <div className="mapping-empty">选择两侧文件后自动识别字段映射</div>
-              ) : (
-                <>
-                  <div className="mapping-head">
-                    <span>字段</span>
-                    <span>文件1 · 列</span>
-                    <span>文件2 · 列</span>
+            <div className="step2-grid">
+              <div className="mapping-card">
+                <div className="mapping-head">
+                  <span>字段</span>
+                  <span>文件1 · 列</span>
+                  <span>文件2 · 列</span>
+                </div>
+                {FIELD_KEYS.map((k) => (
+                  <div className="mapping-row" key={k}>
+                    <span className="map-label">{FIELD_LABEL[k]}</span>
+                    {([0, 1] as const).map((si) => {
+                      const cols = si === 0 ? firstHeaders(files1) : firstHeaders(files2);
+                      const val = mapping[k][si] ?? "";
+                      const disabled = cols.length === 0;
+                      return (
+                        <div className="map-cell" key={si}>
+                          <select
+                            className="select"
+                            aria-label={`${FIELD_LABEL[k]} 在文件${si + 1} 的列`}
+                            value={val}
+                            disabled={disabled}
+                            onChange={(e) => setMapCol(k, si, e.target.value)}
+                          >
+                            <option value="">{disabled ? "—" : "（未映射）"}</option>
+                            {cols.map((c) => <option key={c} value={c}>{c}</option>)}
+                            {val && !cols.includes(val) && <option value={val}>{val}</option>}
+                          </select>
+                        </div>
+                      );
+                    })}
                   </div>
-                  {FIELD_KEYS.map((k, fi) => (
-                    <div className="mapping-row" key={k}>
-                      <span className="map-label">{FIELD_LABEL[k]}</span>
-                      {([0, 1] as const).map((si) => {
-                        const cols = si === 0 ? firstHeaders(files1) : firstHeaders(files2);
-                        const val = mapping[k][si] ?? "";
-                        const meta = mapMeta[fi]?.[si] || { source: "none", confidence: 0, evidence: "" };
-                        const isManual = manual[fi]?.[si];
-                        const source = isManual ? "manual" : meta.source;
-                        const srcLabel = MAP_SOURCE_LABEL[source] || source;
-                        const showPct = !isManual && source === "auto" && meta.confidence > 0;
-                        const showMeta = isManual || source !== "none" || !!meta.evidence;
-                        return (
-                          <div className="map-cell" key={si}>
-                            <select
-                              className="select"
-                              aria-label={`${FIELD_LABEL[k]} 在文件${si + 1} 的列`}
-                              value={val}
-                              onChange={(e) => setMapCol(k, si, e.target.value)}
-                            >
-                              <option value="">（未映射）</option>
-                              {cols.map((c) => <option key={c} value={c}>{c}</option>)}
-                              {val && !cols.includes(val) && <option value={val}>{val}</option>}
-                            </select>
-                            {showMeta && (
-                              <div
-                                className={`map-meta src-${source}`}
-                                title={isManual ? "手动选择" : (meta.evidence || "未自动识别")}
-                              >
-                                <span className="map-src">{srcLabel}</span>
-                                {showPct && <span className="map-pct">{pct(meta.confidence)}</span>}
-                                {!isManual && meta.evidence && <span className="map-evidence">{meta.evidence}</span>}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ))}
-                </>
-              )}
-              <div className="actions-row">
-                <Button variant="primary" icon={busy ? undefined : "play"} disabled={busy || !!startBlockReason} onClick={startCheck}>
-                  {busy ? <><Spinner size={14} /> {cancelling ? "正在取消…" : "核对中…"}</> : result ? "重新核对" : "开始核对"}
-                </Button>
-                {busy && (
-                  <Button variant="tinted" disabled={cancelling} onClick={() => { void handleCancelCheck(); }}>
-                    {cancelling ? "正在取消…" : "取消核对"}
+                ))}
+                <div className="actions-row">
+                  <Button variant="primary" icon={busy ? undefined : "play"} disabled={busy || !!startBlockReason} onClick={startCheck}>
+                    {busy ? <><Spinner size={14} /> {cancelling ? "正在取消…" : "核对中…"}</> : result ? "重新核对" : "开始核对"}
                   </Button>
-                )}
-                <Button variant="tinted" icon="download" disabled={!result || busy} onClick={exportReport}>
-                  导出核对报告
-                </Button>
-                <span className="status-text" role="status" aria-live="polite">
-                  {busy ? status : (startBlockReason || status)}
-                </span>
-              </div>
-              {busy && (
-                <div className="run-status" role="status" aria-live="polite">
-                  <Spinner size={14} />
-                  <span className="run-status-text">{runProgress || "正在核对…"}</span>
-                  <div className="run-progress" aria-hidden="true"><span /></div>
+                  {busy && (
+                    <Button variant="tinted" disabled={cancelling} onClick={() => { void handleCancelCheck(); }}>
+                      {cancelling ? "正在取消…" : "取消核对"}
+                    </Button>
+                  )}
+                  <Button variant="tinted" icon="download" disabled={!result || busy} onClick={exportReport}>
+                    导出核对报告
+                  </Button>
+                  <span className="status-text" role="status" aria-live="polite">
+                    {busy ? status : (startBlockReason || status)}
+                  </span>
                 </div>
-              )}
-            </div>
-            <div className={`run-log-panel ${logOpen ? "is-open" : ""}`}>
-              <button
-                type="button"
-                className="run-log-toggle"
-                aria-expanded={logOpen}
-                onClick={() => setLogOpen((v) => !v)}
-              >
-                <span>运行日志 <span className="run-log-count">{logs.length}</span></span>
-                <Icon name="chevron-down" size={14} className="chev" />
-              </button>
-              {logOpen && (
-                <div className="run-log-body">
-                  <div className="logbox" ref={logBoxRef} role="log" aria-live="polite">
-                    {logs.length === 0
-                      ? <span className="muted footnote">暂无日志</span>
-                      : logs.slice(-40).map((l, i) => <div key={i}>{l}</div>)}
+                {busy && (
+                  <div className="run-status" role="status" aria-live="polite">
+                    <Spinner size={14} />
+                    <span className="run-status-text">{runProgress || "正在核对…"}</span>
+                    <div className="run-progress" aria-hidden="true"><span /></div>
                   </div>
+                )}
+              </div>
+              <div className="run-log-card">
+                <div className="run-log-head">
+                  <span className="run-log-title">
+                    运行日志 <span className="run-log-count">{logs.length}</span>
+                  </span>
                 </div>
-              )}
+                <div className="logbox" ref={logBoxRef} role="log" aria-live="polite">
+                  {logs.length === 0
+                    ? <span className="muted footnote">暂无日志</span>
+                    : logs.slice(-40).map((l, i) => <div key={i}>{l}</div>)}
+                </div>
+              </div>
             </div>
           </section>
 

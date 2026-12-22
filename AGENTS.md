@@ -80,7 +80,7 @@ D:\python.exe -X utf8 scripts\verify_package.py
 11. **更新安全红线**：验签消息必须是 `"app release <version>\n" + signed.sums`；签名失败/缺失、资产哈希与签名清单不符、版本低于 3.0.0、版本不新于当前 → 一律拒绝；安装前再次校验 SHA-256；安装失败必须回滚 `.old` 并重启旧版；不动用户数据目录。
 12. **数据目录**：`settings::data_dir` 固定 `%APPDATA%\com.verifytool.desktop`（settings.json / tasks.db / logs / audit），不得写安装目录。
 13. **安装形态**：仅 NSIS 用户级（`installMode=currentUser`），无 MSI/便携包；升级用 `/S /D=<安装目录>` 静默覆盖。
-14. **UI 以项目根 `DESIGN.md` 的 Apple 设计规范为准**：Action Blue `#0066cc` 是唯一交互强调色、Parchment `#f5f5f7` 分组底、1px Hairline、圆角仅 5/8/11/18/9999、字重仅 300/400/600/700（禁 500）、卡片/按钮/文字无投影（仅 sheet/inspector/toast 用 `--shadow-overlay`）、金额/计数 `tabular-nums`；主布局单栏全宽（确认队列内嵌步骤3、运行日志为步骤2可折叠面板，无独立右栏）；所有颜色走 `:root` token，禁止组件内硬编码 hex；改配色后跑 `node scripts/check_contrast.mjs` 全部 ≥ 4.5:1；保留 focus-visible / aria-label / reduced-motion / reduced-transparency / prefers-contrast；保留拖拽/粘贴、取消长任务、手动映射保留、设置校验与模态焦点陷阱等交互闭环。
+14. **UI 以项目根 `DESIGN.md` 的 Apple 设计规范为准**：Action Blue `#0066cc` 是唯一交互强调色、Parchment `#f5f5f7` 分组底、1px Hairline、圆角仅 5/8/11/18/9999、字重仅 300/400/600/700（禁 500）、卡片/按钮/文字无投影（仅 sheet/inspector/toast 用 `--shadow-overlay`）、金额/计数 `tabular-nums`；主布局单栏全宽（步骤2 左侧字段映射/右侧运行日志双卡且日志卡常显、已移除确认队列卡片，无独立右栏）；所有颜色走 `:root` token，禁止组件内硬编码 hex；改配色后跑 `node scripts/check_contrast.mjs` 全部 ≥ 4.5:1；保留 focus-visible / aria-label / reduced-motion / reduced-transparency / prefers-contrast；保留拖拽/粘贴、取消长任务、手动映射保留、设置校验与模态焦点陷阱等交互闭环。
 15. **改动后跑回归**：核心两套测试 + `cargo test --lib` + `node scripts/check_contrast.mjs` + `npm run build`；本地 OCR 离线回归用真实夹具 `compare_files(...)`（无需网络，冷启动约 55s/2 页）；真实夹具不入库。
 
 ## 4. 验证基线
