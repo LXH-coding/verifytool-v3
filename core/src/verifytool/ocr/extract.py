@@ -14,6 +14,7 @@ import re
 import cv2
 
 from ..config import load_config
+from ..errors import CancelledError
 from ..models import Extraction, FieldValue, Record
 from ..normalize.text import clean_ocr_text, fuzzy_match, normalize_digits, parse_amount
 from ..parsers import kinds
@@ -258,11 +259,17 @@ def _no_rows_error(path, page_diags, errors) -> ValueError:
 
 # ---------------------------------------------------------------- 扫描件/图片单页
 
+def _check_cancel(should_cancel) -> None:
+    if should_cancel is not None and should_cancel():
+        raise CancelledError("已取消")
+
+
 def _scan_rows(page, seg, img, bands, intervals, columns, field_col, items,
-               first_data_band, cfg, diag=None):
+               first_data_band, cfg, diag=None, should_cancel=None):
     """从行带中提取数据行 → (records, total_fv, columns, field_col)。"""
     rows, total_fv = [], None
     for bi, band in enumerate(bands):
+        _check_cancel(should_cancel)
         if bi < first_data_band:
             continue
         band_items = [it for it in items if band[0] <= it["cy"] <= band[1]]
@@ -362,8 +369,10 @@ def _scan_rows(page, seg, img, bands, intervals, columns, field_col, items,
     return rows, total_fv, columns, field_col
 
 
-def _extract_scan_image(img, page, cfg, prior=None, diag=None, progress=None, seg=1):
+def _extract_scan_image(img, page, cfg, prior=None, diag=None, progress=None, seg=1,
+                        should_cancel=None):
     """对一页（或长图的一段）BGR 图像做完整扫描件提取。"""
+    _check_cancel(should_cancel)
     if diag is not None:
         for k, v in _new_scan_diag().items():
             diag.setdefault(k, v)
@@ -434,7 +443,8 @@ def _extract_scan_image(img, page, cfg, prior=None, diag=None, progress=None, se
             if progress:
                 progress("本页无表头行，沿用第一页的列定义")
             return _scan_rows(page, seg, img, bands, intervals, columns, field_col,
-                              items, first_data_band=0, cfg=cfg, diag=diag)
+                              items, first_data_band=0, cfg=cfg, diag=diag,
+                              should_cancel=should_cancel)
         raise ValueError(
             f"第 {page} 页未能沿用第一页的列定义（列数差异过大：本页 "
             f"{len(intervals)} 列 / 第一页 {len(prior['columns'])} 列），"
@@ -448,7 +458,8 @@ def _extract_scan_image(img, page, cfg, prior=None, diag=None, progress=None, se
             "请确认这是明细表（扫描件、导出图或截图），或图像质量是否过差")
     columns, field_col = map_columns(items, bands[header_band], intervals, cfg)
     return _scan_rows(page, seg, img, bands, intervals, columns, field_col,
-                      items, first_data_band=header_band + 1, cfg=cfg, diag=diag)
+                      items, first_data_band=header_band + 1, cfg=cfg, diag=diag,
+                      should_cancel=should_cancel)
 
 
 # ---------------------------------------------------------------- 文本层单页
@@ -549,11 +560,13 @@ def _record_signature(rec) -> tuple:
     return (_v("name"), _v("account"), _v("amount"))
 
 
-def extract_pdf(path, dpi=300, cfg=None, progress=None, source_type=None):
+def extract_pdf(path, dpi=300, cfg=None, progress=None, source_type=None,
+                should_cancel=None):
     """提取 PDF / 图片 → Extraction（本地 OCR 主解析）。"""
     cfg = cfg or load_config()
 
     def report(msg):
+        _check_cancel(should_cancel)
         if progress:
             progress(msg)
 
@@ -589,10 +602,12 @@ def extract_pdf(path, dpi=300, cfg=None, progress=None, source_type=None):
                 try:
                     rows, total, cols, fcol = _extract_scan_image(
                         seg["img"], page_no, cfg, prior=prior, diag=seg_diag,
-                        progress=report, seg=1)
+                        progress=report, seg=1, should_cancel=should_cancel)
                     for r in rows:
                         r.meta["y"] = r.meta.get("y", 0) + seg["y0"]
                         r.meta["seg"] = 1
+                except CancelledError:
+                    raise
                 except Exception as e:
                     err = _err_text(e)
                     seg_diag["errors"].append(err)
@@ -656,10 +671,13 @@ def extract_pdf(path, dpi=300, cfg=None, progress=None, source_type=None):
                             try:
                                 rows, total, cols, fcol = _extract_scan_image(
                                     seg["img"], page_no, cfg, prior=prior,
-                                    diag=seg_diag, progress=report, seg=seg_idx)
+                                    diag=seg_diag, progress=report, seg=seg_idx,
+                                    should_cancel=should_cancel)
                                 for r in rows:
                                     r.meta["y"] = r.meta.get("y", 0) + seg["y0"]
                                     r.meta["seg"] = seg_idx
+                            except CancelledError:
+                                raise
                             except Exception as e:
                                 err = _err_text(e)
                                 seg_diag["errors"].append(err)

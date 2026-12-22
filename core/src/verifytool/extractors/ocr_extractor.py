@@ -9,6 +9,7 @@ from ..registry import EXTRACTORS
 
 
 @EXTRACTORS.register("ocr")
-def extract_ocr(path, cfg=None, dpi=300, progress=None):
+def extract_ocr(path, cfg=None, dpi=300, progress=None, should_cancel=None):
     from ..ocr.extract import extract_pdf
-    return extract_pdf(path, dpi=dpi, cfg=cfg, progress=progress)
+    return extract_pdf(path, dpi=dpi, cfg=cfg, progress=progress,
+                       should_cancel=should_cancel)

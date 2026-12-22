@@ -426,6 +426,24 @@ def main():
         _PARSERS.add(".csv", _orig)
     check("同文件第二次提取命中缓存不重复解析", _calls["n"] == 1, str(_calls))
 
+    cfg_base = load_config()
+    cfg_low = load_config({"thresholds": {"confidence_low": 0.6}})
+    cfg_warn = load_config({"thresholds": {"confidence_warn": 0.55}})
+    check("抽取缓存指纹忽略仅匹配用的 confidence_low/alignment/inference",
+          service._cfg_fingerprint(cfg_base) == service._cfg_fingerprint(cfg_low)
+          and service._cfg_fingerprint(cfg_base) == service._cfg_fingerprint(
+              load_config({"alignment": {"record_key": ["account"]},
+                           "inference": {"sample_rows": 99}}))
+          and service._cfg_fingerprint(cfg_base) != service._cfg_fingerprint(cfg_warn),
+          f"{service._cfg_fingerprint(cfg_base)} {service._cfg_fingerprint(cfg_warn)}")
+    from verifytool.errors import CancelledError
+    cancelled = False
+    try:
+        service.extract_file(csv_path, use_cache=False, should_cancel=lambda: True)
+    except CancelledError:
+        cancelled = True
+    check("should_cancel 取消任务抛出 CancelledError", cancelled)
+
     print("[15] 本地 OCR 页编号统一 / 独立诊断 / 风险标记")
     from verifytool.ocr import extract as ox
     orig_crop = ox.ocr_crop_scored
@@ -542,7 +560,7 @@ def main():
             meta={"y": 0})
         return [rec], None, list(_cols3), dict(_fcol3)
 
-    def _fake_scan(img, page, cfg, prior=None, diag=None, progress=None, seg=1):
+    def _fake_scan(img, page, cfg, prior=None, diag=None, progress=None, seg=1, should_cancel=None):
         second = (seg >= 2) or (mode["image"] and page == 2)
         if diag is not None:
             diag["rows"] = diag.get("rows", 0) + 1
@@ -630,11 +648,11 @@ def main():
               str([(r.page, r.meta) for r in ext_img.records]))
 
         # 扫描段失败：记录 errors + failed_pages，其余段继续
-        def _fake_scan_fail(img, page, cfg, prior=None, diag=None, progress=None, seg=1):
+        def _fake_scan_fail(img, page, cfg, prior=None, diag=None, progress=None, seg=1, should_cancel=None):
             if page == 2:
                 raise ValueError("模拟第2段识别失败")
             return _fake_scan(img, page, cfg, prior=prior, diag=diag,
-                              progress=progress, seg=seg)
+                              progress=progress, seg=seg, should_cancel=should_cancel)
 
         ox._extract_scan_image = _fake_scan_fail
         ext_fail = ox.extract_pdf(img_path, dpi=300, cfg=cfg)
@@ -648,13 +666,13 @@ def main():
         ox._extract_scan_image = _fake_scan
 
         # 零行扫描段（terminated）同样进入 failed_pages/errors 与风险标记（不再静默丢页）
-        def _fake_scan_zero(img, page, cfg, prior=None, diag=None, progress=None, seg=1):
+        def _fake_scan_zero(img, page, cfg, prior=None, diag=None, progress=None, seg=1, should_cancel=None):
             if page == 2:
                 if diag is not None:
                     diag["terminated"] = "本页未分出任何行（无表格线且行聚类失败）"
                 return [], None, [], None
             return _fake_scan(img, page, cfg, prior=prior, diag=diag,
-                              progress=progress, seg=seg)
+                              progress=progress, seg=seg, should_cancel=should_cancel)
 
         ox._extract_scan_image = _fake_scan_zero
         ext_zero = ox.extract_pdf(img_path, dpi=300, cfg=cfg)
