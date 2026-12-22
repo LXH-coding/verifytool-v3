@@ -8,12 +8,11 @@
 2. `latest.json` 版本 == tauri.conf.json 版本；ed25519 签名（内置公钥）验签通过；
 3. 安装包 SHA-256 == 签名清单 == latest.json assets.sha256；安装包大小合理（> 80MB，含本地 OCR 依赖）；
 4. 可选：NSIS 静默安装到临时目录（`/S /D=...`，用户级无需管理员），校验目录结构
-   （exe / sidecar/verifytool-sidecar.exe / resources/model_defaults.json /
-   resources/update_defaults.json），校验 exe CompanyName 与卸载注册表 Publisher=刘旭辉，
+   （exe / sidecar/verifytool-sidecar.exe / resources/update_defaults.json），校验 exe CompanyName 与卸载注册表 Publisher=刘旭辉，
    并确认冻结 sidecar 包含本地 OCR 依赖
    （rapidocr/onnxruntime/cv2/numpy）与 rapidocr 模型文件（PP-OCRv6_det_small.onnx /
-   PP-OCRv6_rec_small.onnx / ch_ppocr_mobile_v2.0_cls_mobile.onnx）；
-5. 运行冻结 sidecar：ping 返回 tauri.conf.json 版本（3.0.2）、model_info 仅 Qwen 配置且不含明文 Key；
+   PP-OCRv6_rec_small.onnx / PP-OCRv6_rec_medium.onnx / ch_ppocr_mobile_v2.0_cls_mobile.onnx）；
+5. 运行冻结 sidecar：ping 返回 tauri.conf.json 版本（3.0.2）；
 6. 运行静默卸载并清理临时目录。
 """
 from __future__ import annotations
@@ -120,7 +119,7 @@ def rpc_ping(exe: str, cwd: str) -> dict:
             return msg
 
     try:
-        out = {"ping": call("1", "ping"), "model_info": call("2", "model_info")}
+        out = {"ping": call("1", "ping")}
         try:
             call("9", "shutdown")
             proc.wait(timeout=10)
@@ -169,7 +168,6 @@ def verify_install(installer: str) -> None:
     check("卸载注册表 Publisher 为刘旭辉", pub == "刘旭辉", str(pub))
     sidecar = os.path.join(install_dir, "sidecar", "verifytool-sidecar.exe")
     check("sidecar 目录存在", os.path.isfile(sidecar))
-    check("resources/model_defaults.json 已打包", os.path.isfile(os.path.join(install_dir, "resources", "model_defaults.json")))
     check("resources/update_defaults.json 已打包", os.path.isfile(os.path.join(install_dir, "resources", "update_defaults.json")))
     internal = os.path.join(install_dir, "sidecar", "_internal")
     top_entries = set()
@@ -181,30 +179,22 @@ def verify_install(installer: str) -> None:
     ocr_models = [
         "PP-OCRv6_det_small.onnx",
         "PP-OCRv6_rec_small.onnx",
+        "PP-OCRv6_rec_medium.onnx",
         "ch_ppocr_mobile_v2.0_cls_mobile.onnx",
     ]
     models_dir = os.path.join(internal, "rapidocr", "models")
     missing_models = [m for m in ocr_models if not os.path.isfile(os.path.join(models_dir, m))]
-    check("冻结 sidecar 含 rapidocr PP-OCRv6 模型文件", not missing_models,
+    check("冻结 sidecar 含 rapidocr PP-OCRv6 模型文件（含裁剪 rec medium）", not missing_models,
           f"缺少 {missing_models}" if missing_models else "")
     expected_version = str(json.load(open(os.path.join(ROOT, "src-tauri", "tauri.conf.json"),
                                           encoding="utf-8"))["version"])
     try:
         res = rpc_ping(sidecar, os.path.dirname(sidecar))
         ping = res["ping"]
-        mi = res["model_info"]
         check(f"冻结 sidecar ping 返回 {expected_version}", bool(ping.get("ok")) and
               (ping.get("result") or {}).get("version") == expected_version, str(ping)[:100])
-        mi_result = mi.get("result") or {}
-        mi_dump = json.dumps(mi, ensure_ascii=False).lower()
-        no_plain_key = "api_key" not in mi_dump.replace("has_api_key", "")
-        check("model_info 仅 Qwen 配置（agent_model，无 mineru_model）且不含明文 Key",
-              bool(mi.get("ok")) and no_plain_key
-              and bool(mi_result.get("agent_model"))
-              and "mineru_model" not in mi_result, str(mi_result)[:120])
     except Exception as e:
         check("冻结 sidecar RPC 冒烟", False, str(e)[:120])
-        mi = {}
     # 卸载
     uninst = [p for p in glob.glob(os.path.join(install_dir, "*ninstall*.exe"))]
     check("存在卸载程序", bool(uninst), str([os.path.basename(p) for p in uninst]))

@@ -14,10 +14,10 @@ def main():
     xlsx = os.path.join(V1, "8067课酬支付-吴美贤36290.xlsx")
     pdf = os.path.join(V1, "9月外聘教师酬金明细表1-36290.pdf")
     t0 = time.time()
-    res = service.infer_mapping_files([pdf], [xlsx], use_ai=False,
+    res = service.infer_mapping_files([pdf], [xlsx],
                                       progress=lambda m: print("  ...", m))
     print(f"elapsed {time.time() - t0:.1f}s")
-    for k in ("file1", "file2", "sources", "confidence", "evidence", "used_ai", "ai_error"):
+    for k in ("file1", "file2", "sources", "confidence", "evidence"):
         print(k, "=", res.get(k))
 
 

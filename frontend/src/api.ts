@@ -1,8 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  AppSettings, HeadersInfo, InferredMapping, InspectInfo, ModelConfig, ModelConnection,
-  ModelTarget, UpdateSnapshot,
+  AppSettings, HeadersInfo, InferredMapping, InspectInfo, UpdateSnapshot,
 } from "./types";
 
 export const isTauri =
@@ -48,7 +47,7 @@ export async function getSettings(): Promise<AppSettings> {
     return {
       minimize_to_tray: true, close_to_tray: true, autostart: false,
       hotkey_enabled: true, hotkey: "Alt+Space", confidence_low: 0.8,
-      record_key: "account", ocr_always_crosscheck: false,
+      record_key: "account",
       update: { auto_check: true, mode: "confirm" },
       last_update_check: 0,
     };
@@ -59,44 +58,6 @@ export async function getSettings(): Promise<AppSettings> {
 export async function saveSettings(settings: AppSettings): Promise<AppSettings> {
   if (!isTauri) return settings;
   return invoke<AppSettings>("save_settings", { settings });
-}
-
-export async function getModelConfig(): Promise<ModelConfig> {
-  if (!isTauri) {
-    return {
-      base_url: "http://10.123.3.10:30552/v1/chat/completions",
-      model: "Qwen3.8-27B",
-      agent_model: "Qwen3.8-27B",
-      has_api_key: true,
-      api_key_masked: "apikey…5701",
-    };
-  }
-  return invoke<ModelConfig>("get_model_config");
-}
-
-export async function saveModelConfig(cfg: {
-  base_url?: string;
-  model?: string;
-  agent_model?: string;
-  api_key?: string;
-}): Promise<ModelConfig> {
-  if (!isTauri) return getModelConfig();
-  return invoke<ModelConfig>("save_model_config", { cfg });
-}
-
-export async function checkModelConnection(target: ModelTarget = "agent"): Promise<ModelConnection> {
-  if (!isTauri) {
-    return {
-      target,
-      state: "connected",
-      latency_ms: 18,
-      error: null,
-      endpoint: "http://10.123.3.10:30552/v1/chat/completions",
-      model: "Qwen3.8-27B",
-      checked_at: Math.floor(Date.now() / 1000),
-    };
-  }
-  return invoke<ModelConnection>("check_model_connection", { target });
 }
 
 export async function appInfo(): Promise<{ name: string; version: string }> {
@@ -118,7 +79,6 @@ export async function inferMapping(params: {
   file2: string[];
   file1_sheets: Record<string, string>;
   file2_sheets: Record<string, string>;
-  use_ai?: boolean;
 }): Promise<InferredMapping> {
   return rpc<InferredMapping>("infer_mapping", params, 1800000);
 }

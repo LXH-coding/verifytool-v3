@@ -4,11 +4,6 @@
 //!   → {"id": "...", "method": "...", "params": {...}}
 //!   ← {"id": "...", "ok": true, "result": ...} / {"id": "...", "ok": false, "error": {...}}
 //!   ← {"event": "progress", "payload": {"message": "..."}}
-//!   ← {"type": "ai_request", "id": "ai-...", "payload": {"messages": [...], "max_tokens": N}}
-//!   → {"type": "ai_response", "id": "ai-...", "ok": true, "result": {...}}
-//!
-//! 模型 HTTP 客户端在 Rust 侧（见 model.rs）；Python 侧 BridgeGateway 把 ai_request
-//! 写到 stdout，Rust 读线程 spawn 异步任务调用模型后把 ai_response 写回 stdin。
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -187,30 +182,6 @@ impl SidecarInner {
                 return;
             }
         };
-        if v.get("type").and_then(|x| x.as_str()) == Some("ai_request") {
-            let id = v.get("id").cloned().unwrap_or(Value::Null);
-            let payload = v.get("payload").cloned().unwrap_or_else(|| json!({}));
-            let messages = payload.get("messages").cloned().unwrap_or_else(|| json!([]));
-            let target = payload
-                .get("target")
-                .and_then(|x| x.as_str())
-                .unwrap_or("agent")
-                .to_string();
-            let inner = self.clone();
-            tauri::async_runtime::spawn(async move {
-                let app = inner.app.clone();
-                let cfg = crate::model::load(&app);
-                let res = crate::model::chat(&cfg, &target, &messages, &payload).await;
-                let resp = match res {
-                    Ok(r) => json!({"type": "ai_response", "id": id, "ok": true, "result": r}),
-                    Err(e) => json!({"type": "ai_response", "id": id, "ok": false, "error": e}),
-                };
-                if let Err(e) = inner.write_line(&resp) {
-                    log_sidecar(&inner.app, &format!("写回 ai_response 失败: {e}"));
-                }
-            });
-            return;
-        }
         if let Some(event) = v.get("event").and_then(|x| x.as_str()) {
             let msg = v
                 .pointer("/payload/message")

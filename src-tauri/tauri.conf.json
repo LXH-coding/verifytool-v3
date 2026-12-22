@@ -36,12 +36,11 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "resources/model_defaults.json": "resources/model_defaults.json",
       "resources/update_defaults.json": "resources/update_defaults.json",
       "../dist/verifytool-sidecar/": "sidecar/"
     },
     "shortDescription": "通用核对工具 v3",
-    "longDescription": "以文件2（基准侧）核对文件1（明细表）的姓名/账号/金额，支持表格/PDF/图片、多文件合并、本地 OCR 主解析（RapidOCR PP-OCRv6）与内网 Qwen 视觉模型复核/兜底。",
+    "longDescription": "以文件2（基准侧）核对文件1（明细表）的姓名/账号/金额，支持表格/PDF/图片、多文件合并、本地 OCR 主解析（RapidOCR PP-OCRv6）。",
     "windows": {
       "nsis": {
         "installMode": "currentUser",

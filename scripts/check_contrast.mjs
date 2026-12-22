@@ -38,7 +38,6 @@ const T = {
   srcRuleBg: hex("#e8eef7"), srcRuleFg: hex("#1e4a7a"),
   srcTextBg: hex("#e8eef2"), srcTextFg: hex("#2f5266"),
   srcOcrBg: hex("#fdf1dc"), srcOcrFg: hex("#82500a"),
-  srcModelBg: hex("#f0e9fd"), srcModelFg: hex("#5a3bb5"),
   white: hex("#ffffff"), toastBg: hex("#1c1c1e"),
   warnFlagBg: hex("#e0a800"), // not used as text
 };
@@ -85,7 +84,6 @@ add("info-text on info-bg", T.infoText, T.infoBg);
 add("src-rule", T.srcRuleFg, T.srcRuleBg);
 add("src-text", T.srcTextFg, T.srcTextBg);
 add("src-ocr", T.srcOcrFg, T.srcOcrBg);
-add("src-model", T.srcModelFg, T.srcModelBg);
 // 表头 / toast
 add("label-2 on th", T.label2, T.th);
 add("white on toast", T.white, T.toastBg);

@@ -1,6 +1,7 @@
 """RapidOCR 3.x 引擎封装（自 v1 pdf_ocr.py 迁移）。
 
-- 双引擎：全页引擎 + 单元格裁剪引擎（Det.limit_type=max / 关 cls / 关输入预处理）；
+- 双引擎：全页引擎（PP-OCRv6 small 做版面定位）+ 单元格裁剪引擎
+  （det small / rec medium，Det.limit_type=max / 关 cls / 关输入预处理）；
 - 同一时刻只允许一个推理（onnxruntime 会话非线程安全）；引擎惰性构造走双重检查；
 - ocr_items 返回带坐标与 score 的文本框；ocr_crop 返回单元格文本与置信度。
 """
@@ -22,8 +23,7 @@ _OCR_LOCK = threading.RLock()
 _OCR_HOLDER: list[str | None] = [None]
 
 
-def _new_engine(crop_mode: bool = False):
-    from rapidocr import RapidOCR
+def _engine_params(crop_mode: bool = False) -> dict:
     params = {
         "Det.limit_side_len": 736,
         "Det.limit_type": "max",
@@ -31,8 +31,15 @@ def _new_engine(crop_mode: bool = False):
         "Global.log_level": "warning",
     }
     if crop_mode:
+        from rapidocr.utils.typings import ModelType
         params["Global.use_cls"] = False
-    return RapidOCR(params=params)
+        params["Rec.model_type"] = ModelType.MEDIUM
+    return params
+
+
+def _new_engine(crop_mode: bool = False):
+    from rapidocr import RapidOCR
+    return RapidOCR(params=_engine_params(crop_mode))
 
 
 def _normalize_output(res):

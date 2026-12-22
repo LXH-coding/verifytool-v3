@@ -1,7 +1,7 @@
 """统一数据契约（v3）。
 
-规则（rule）、文本层（text）、本地 OCR（ocr）、Qwen 视觉模型（model）
-四种来源全部输出同一套 Extraction / Record / FieldValue 结构：
+规则（rule）、文本层（text）、本地 OCR（ocr）三种来源全部输出同一套
+Extraction / Record / FieldValue 结构：
 
 - 每个字段都带 ``source`` 与 ``confidence``（0~1）；
 - 原始值 ``raw`` 与归一化值 ``normalized`` 同时保留，供审计；
@@ -16,14 +16,16 @@ from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from typing import Any, Optional
 
-SOURCES = ("rule", "text", "ocr", "model")
+SOURCES = ("rule", "text", "ocr")
 # 比对状态（以文件1 为主体）：unmatched = 文件2 中未找到；missing/extra 为旧版本兼容保留
 STATUSES = ("ok", "diff", "pending", "suspect", "unmatched", "missing", "extra")
 
 
 def _migrate_source(v: Any) -> Any:
-    """旧数据兼容：历史结果中的 ``mineru`` 来源统一映射为本地 ``ocr``。"""
-    return "ocr" if v == "mineru" else v
+    """旧数据兼容：历史结果中的 ``mineru`` / ``model`` 来源统一映射为本地 ``ocr``。"""
+    if v == "mineru" or v == "model":
+        return "ocr"
+    return v
 
 
 def _as_float(v: Any, default: float = 0.0) -> float:

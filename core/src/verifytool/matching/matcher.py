@@ -22,7 +22,7 @@ _REVIEW_CONFIRM_MARKS = ("已降级待确认",)
 
 
 def _review_needs_confirm(fv: FieldValue | None) -> bool:
-    """Qwen 复核冲突/未通过交叉校验而降级的字段（即使两文件值一致也需人工确认）。"""
+    """带「已降级待确认」标记的字段（即使两文件值一致也需人工确认）。"""
     if fv is None or not (fv.raw or "").strip():
         return False
     return any(mark in (n or "") for n in (fv.notes or [])
@@ -62,7 +62,7 @@ def apply_mapping(ext: Extraction, mapping: dict | None = None, cfg: dict | None
             raw = rec.raw_cols.get(col, "")
             conf = col_conf.get(col)
             if conf is None:
-                conf = rec.confidence if rec.source in ("ocr", "model") else 1.0
+                conf = rec.confidence if rec.source == "ocr" else 1.0
             valid, normalized, notes = validate_field(field, raw, cfg)
             fields[field] = FieldValue(raw=raw, normalized=normalized or "",
                                        source=(rec.source or ext.source or "rule"),
@@ -203,8 +203,8 @@ def compare_extractions(ext1: Extraction, ext2: Extraction, mapping: dict | None
                 if (min(c1, c2) < low_thr
                         and (_review_needs_confirm(fv1) or _review_needs_confirm(fv2))):
                     any_low = True
-                    c_reason = (f"{_FIELD_LABELS[field]}值与文件2一致，但本地 OCR 与 Qwen 冲突"
-                                "或未通过交叉校验，已降级待确认")
+                    c_reason = (f"{_FIELD_LABELS[field]}值与文件2一致，但本地 OCR 字段"
+                                "已降级待确认（风险页/歧义），需人工确认")
                     reasons.append(c_reason)
                     diff_fields[field] = {
                         "file1": fv1.to_dict() if fv1 else FieldValue().to_dict(),

@@ -1,14 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
-  appInfo, clipboardRead, extractHeaders, getModelConfig, getSettings, inferMapping,
+  appInfo, clipboardRead, extractHeaders, getSettings, inferMapping,
   inspectFile, isTauri, onSidecarEvent, onUpdateEvent, onUpdateProgress, pickFiles,
   pickSavePath, rpc, savePastedImage, updateCheck, updateDownload, updateInstall,
   updateStatus,
 } from "./api";
 import type {
   AppSettings, CompareItem, CompareResult, FileItem, InferredMapping, MapSlotMeta,
-  Mapping, ModelConfig, ModelConnection, ModelTarget, SheetInfo, UpdateSnapshot,
+  Mapping, SheetInfo, UpdateSnapshot,
 } from "./types";
 import { FIELD_KEYS, FIELD_LABEL, MAP_SOURCE_LABEL, SOURCE_LABEL } from "./types";
 import { baseName, emptyMapping, errText, fmtTime, isEmptyMapping, kindOf, pct } from "./lib";
@@ -17,9 +17,7 @@ import ResultView, { type ResultTab } from "./components/ResultView";
 import DetailInspector from "./components/DetailInspector";
 import SettingsSheet from "./components/SettingsSheet";
 import UpdateBanner from "./components/UpdateBanner";
-import { Button, Icon, Spinner } from "./components/ui";
-import { useModelStatus } from "./hooks/useModelStatus";
-import qwenIcon from "./assets/qwen-color.svg";
+import { Button, Icon } from "./components/ui";
 
 const emptyMeta = (): MapSlotMeta[][] =>
   FIELD_KEYS.map(() => [
@@ -63,21 +61,13 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings>({
     minimize_to_tray: true, close_to_tray: true, autostart: false,
     hotkey_enabled: true, hotkey: "Alt+Space", confidence_low: 0.8, record_key: "account",
-    ocr_always_crosscheck: false,
     update: { auto_check: true, mode: "confirm" }, last_update_check: 0,
   });
-  const [model, setModel] = useState<ModelConfig | null>(null);
   const [info, setInfo] = useState({ name: "通用核对工具", version: "3.0.2" });
   const [update, setUpdate] = useState<UpdateSnapshot | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimer = useRef<number | null>(null);
-  const {
-    agent: agentStatus, checking: modelChecking,
-    checkingTarget: modelCheckingTarget, refresh: refreshModel, refreshTarget: refreshModelTarget,
-  } = useModelStatus();
-  const modelStateRef = useRef<string | undefined>(undefined);
-  useEffect(() => { modelStateRef.current = agentStatus?.state; }, [agentStatus?.state]);
 
   const pushLog = useCallback((msg: string) => {
     setLogs((prev) => [...prev.slice(-80), `${new Date().toLocaleTimeString()}  ${msg}`]);
@@ -88,11 +78,10 @@ export default function App() {
     toastTimer.current = window.setTimeout(() => setToast(null), 4200);
   }, []);
 
-  // 初始化：版本、设置、模型配置、sidecar 事件、更新事件
+  // 初始化：版本、设置、sidecar 事件、更新事件
   useEffect(() => {
     appInfo().then(setInfo).catch(() => {});
     getSettings().then(setSettings).catch(() => {});
-    getModelConfig().then(setModel).catch(() => {});
     updateStatus().then(setUpdate).catch(() => {});
     let unlisten: UnlistenFn | null = null;
     let unlistenProgress: UnlistenFn | null = null;
@@ -259,7 +248,7 @@ export default function App() {
       let loaded: FileItem;
       try {
         if (it.kind !== "table") {
-          // PDF/图片：直接进入本地 OCR 主解析（低置信/风险/失败时 Qwen 复核兜底），由 inspect 返回列定义与条数
+          // PDF/图片：直接进入本地 OCR 主解析（风险页/歧义字段由本地质量守卫降级待确认），由 inspect 返回列定义与条数
           items = items.map((x) => (x.path === it.path ? { ...x, loading: false, counting: true } : x));
           setSide(items);
           const insp = await inspectFile(it.path);
@@ -278,8 +267,7 @@ export default function App() {
           setSide(items);
           {
             const srcLabel = SOURCE_LABEL[insp.source] || insp.source;
-            const fallbackNote = insp.fallback === "qwen" ? "，本地 OCR 失败，已用 Qwen 重读" : "";
-            pushLog(`已识别：${loaded.name}（${insp.row_count} 条记录，${insp.pages || 1} 页，来源 ${srcLabel}${fallbackNote}）`);
+            pushLog(`已识别：${loaded.name}（${insp.row_count} 条记录，${insp.pages || 1} 页，来源 ${srcLabel}）`);
           }
           continue;
         }
@@ -324,8 +312,7 @@ export default function App() {
           setSide(items);
           {
             const srcLabel = SOURCE_LABEL[insp.source] || insp.source;
-            const fallbackNote = insp.fallback === "qwen" ? "，本地 OCR 失败，已用 Qwen 重读" : "";
-            pushLog(`已识别：${loaded.name}（${insp.row_count} 条记录，${insp.pages || 1} 页，来源 ${srcLabel}${fallbackNote}）`);
+            pushLog(`已识别：${loaded.name}（${insp.row_count} 条记录，${insp.pages || 1} 页，来源 ${srcLabel}）`);
           }
         } catch (e) {
           const msg = errText(e);
@@ -425,7 +412,6 @@ export default function App() {
           file1: files1.map((f) => f.path),
           file2: files2.map((f) => f.path),
           file1_sheets, file2_sheets,
-          use_ai: modelStateRef.current === "connected",
         });
         if (token !== inferToken.current) return;
         const meta = metaFromInference(inf);
@@ -447,7 +433,7 @@ export default function App() {
         }
         const desc = (side: "file1" | "file2") =>
           FIELD_KEYS.map((f) => `${FIELD_LABEL[f]}=${inf[side]?.[f] ?? "未匹配"}`).join("，");
-        pushLog(`自动识别字段映射完成：文件1（${desc("file1")}）/ 文件2（${desc("file2")}）${inf.used_ai ? "（含模型兜底）" : ""}`);
+        pushLog(`自动识别字段映射完成：文件1（${desc("file1")}）/ 文件2（${desc("file2")}）`);
       } catch (e) {
         if (token === inferToken.current) pushLog(`自动识别字段映射失败：${errText(e)}`);
       } finally {
@@ -529,9 +515,7 @@ export default function App() {
         file1_sheets, file2_sheets, mapping: m, record_key: rk,
         cfg_overrides: {
           thresholds: { confidence_low: Number(settings.confidence_low) },
-          ocr: { always_crosscheck: settings.ocr_always_crosscheck === true },
         },
-        use_ai: true,
       }, 1800000);
       setResult(res);
       const s = res.summary || {};
@@ -581,10 +565,8 @@ export default function App() {
     [result],
   );
 
-  const onSavedSettings = (s: AppSettings, m: ModelConfig) => {
+  const onSavedSettings = (s: AppSettings) => {
     setSettings(s);
-    setModel(m);
-    refreshModel();
   };
 
   return (
@@ -594,7 +576,7 @@ export default function App() {
           <span className="brand-mark" aria-hidden="true">核</span>
           <div>
             <div className="brand-title">{info.name}</div>
-            <div className="brand-sub">v{info.version} · 本地 OCR + Qwen 复核 · 自动更新</div>
+            <div className="brand-sub">v{info.version} · 本地 OCR 主解析 · 自动更新</div>
           </div>
         </div>
         <div className="toolbar-right">
@@ -676,8 +658,8 @@ export default function App() {
                     const meta = mapMeta[fi]?.[si] || { source: "none", confidence: 0, evidence: "" };
                     const isManual = manual[fi]?.[si];
                     const source = isManual ? "manual" : meta.source;
-                    const srcLabel = MAP_SOURCE_LABEL[source] || source;
-                    const showPct = !isManual && (source === "auto" || source === "ai") && meta.confidence > 0;
+                      const srcLabel = MAP_SOURCE_LABEL[source] || source;
+                      const showPct = !isManual && source === "auto" && meta.confidence > 0;
                     return (
                       <div className="map-cell" key={si}>
                         <select
@@ -772,15 +754,6 @@ export default function App() {
             )}
           </div>
 
-          <ModelCard
-            agent={agentStatus}
-            checking={modelChecking}
-            checkingTarget={modelCheckingTarget}
-            model={model}
-            onRefresh={refreshModel}
-            onRefreshTarget={refreshModelTarget}
-          />
-
           <div className="rail-card">
             <div className="rail-title-row">
               <div className="rail-title">运行日志</div>
@@ -798,7 +771,6 @@ export default function App() {
       {showSettings && (
         <SettingsSheet
           settings={settings}
-          model={model}
           appVersion={info.version}
           update={update}
           updateChecking={updateChecking}
@@ -810,127 +782,6 @@ export default function App() {
         />
       )}
       {toast && <div className="toast" role="status" aria-live="polite">{toast}</div>}
-    </div>
-  );
-}
-
-function connLabel(state: string | undefined, checking: boolean, has: boolean): string {
-  if (checking && !has) return "检测中…";
-  if (state === "connected") return "已连接";
-  if (state === "unreachable") return "未连接";
-  if (state === "error") return "服务异常";
-  if (state === "unconfigured") return "未配置";
-  return "检测中…";
-}
-
-function ModelRow({
-  role, hint, iconSrc, conn, checking, modelName, onRefresh, disabled,
-}: {
-  role: string;
-  hint: string;
-  iconSrc?: string;
-  conn: ModelConnection | null;
-  checking: boolean;
-  modelName?: string;
-  onRefresh: () => void;
-  disabled?: boolean;
-}) {
-  const state = conn?.state;
-  const label = connLabel(state, checking, !!conn);
-  const tone = state === "connected" ? "is-ok"
-    : (state === "unreachable" || state === "error") ? "is-bad"
-    : "is-idle";
-  return (
-    <div className="model-row">
-      <div className="model-row-head">
-        <div className="model-role">
-          <span className="model-role-title">
-            {iconSrc
-              ? <img className="model-icon" src={iconSrc} alt="" aria-hidden="true" />
-              : <span className="model-icon model-icon-glyph" aria-hidden="true">{role.slice(0, 1)}</span>}
-            <b>{role}</b>
-          </span>
-          <span>{hint}</span>
-        </div>
-        <button
-          type="button"
-          className="link-btn"
-          onClick={onRefresh}
-          disabled={checking || disabled}
-        >
-          {checking ? "检测中…" : "检测"}
-        </button>
-      </div>
-      <div className={`model-status ${tone}`} role="status" aria-live="polite">
-        {checking && !conn ? <Spinner size={12} /> : <span className="status-dot" aria-hidden="true" />}
-        <span className="model-state-label">{label}</span>
-        {state === "connected" && conn?.latency_ms != null && (
-          <span className="model-latency">{conn.latency_ms} ms</span>
-        )}
-      </div>
-      <div className="model-name mono small" title={conn?.model || modelName || ""}>
-        {conn?.model || modelName || "—"}
-      </div>
-      {(state === "unreachable" || state === "error") && conn?.error && (
-        <div className="model-error" title={conn.error}>{conn.error}</div>
-      )}
-    </div>
-  );
-}
-
-function ModelCard({
-  agent, checking, checkingTarget, model, onRefresh, onRefreshTarget,
-}: {
-  agent: ModelConnection | null;
-  checking: boolean;
-  checkingTarget: ModelTarget | "all" | null;
-  model: ModelConfig | null;
-  onRefresh: () => void;
-  onRefreshTarget: (target: ModelTarget) => void;
-}) {
-  const badStates = ["unreachable", "error"];
-  const anyBad = !!agent && badStates.includes(agent.state);
-  const anyUnconfigured = agent?.state === "unconfigured";
-  const endpoint = agent?.endpoint || model?.base_url || "—";
-  return (
-    <div className="rail-card model-card">
-      <div className="rail-title-row">
-        <div className="rail-title">内网模型</div>
-        <Button size="sm" variant="tinted" icon="refresh" onClick={onRefresh} disabled={checking}>
-          {checking ? "检测中…" : "重新检测"}
-        </Button>
-      </div>
-      {anyBad && (
-        <div className="aone-hint" role="alert">
-          <Icon name="alert" size={15} />
-          <span>请登录 Aone 连接内网，然后点击「重新检测」。</span>
-        </div>
-      )}
-      <ModelRow
-        role="Qwen"
-        hint="表格结构化 · 复核/兜底"
-        iconSrc={qwenIcon}
-        conn={agent}
-        checking={checkingTarget === "agent" || (checking && checkingTarget === "all")}
-        modelName={model?.agent_model || model?.model}
-        onRefresh={() => onRefreshTarget("agent")}
-        disabled={checking}
-      />
-      {anyUnconfigured && (
-        <div className="aone-hint">
-          <Icon name="info" size={15} />
-          <span>内置模型配置缺失，请到「设置」填写端点与模型名。</span>
-        </div>
-      )}
-      <div className="model-meta">
-        <div className="kv">
-          <span>端点</span>
-          <span className="mono small" title={endpoint}>{endpoint}</span>
-        </div>
-      </div>
-      <div className="rail-help">
-        图片/扫描件默认由本地 OCR 主解析（离线、逐格置信度）；低置信字段、无表格线/无表头/串列风险或本地 OCR 失败时，调用 Qwen 按段结构化重读并交叉校验。开启「始终用 Qwen 交叉校验」安全模式后，所有本地 OCR 结果都会与 Qwen 核对；冲突字段或 Qwen 不可用时降级为 60% 置信并进入待确认，模型输出仍须通过确定性校验。
-      </div>
     </div>
   );
 }

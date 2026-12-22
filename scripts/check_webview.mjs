@@ -1,12 +1,10 @@
 // 通过 WebView2 远程调试 (CDP) 验证 v3 Tauri 应用（安装版/开发构建均可）：
-//   - 页面渲染、单 Qwen 模型状态卡（无 MinerU）
+//   - 页面渲染（本地 OCR 主解析，无内网模型/Qwen 残留）
 //   - 真实 Tauri invoke：app_info / rpc ping（3.0.2）/ inspect / infer_mapping / compare
-//   - get_model_config（掩码，仅 Qwen）/ check_model_connection（target=agent）
-//   - 设置面板「软件更新」区、Qwen 模型名与「始终用 Qwen 交叉校验（安全模式）」开关（不含 MinerU）
+//   - 设置面板「比对与对齐」「软件更新」区（无模型配置/安全模式开关）
 //   - 页面截图保存
 // 环境变量：
 //   VERIFYTOOL_EXE        被测 exe（默认 %LOCALAPPDATA%\Programs\通用核对工具 或 src-tauri/target/release）
-//   EXPECT_MODEL_STATE    connected（默认）| unreachable
 //   VERIFYTOOL_SHOT       截图输出路径
 import { spawn } from "node:child_process";
 import { existsSync, writeFileSync, mkdirSync } from "node:fs";
@@ -28,8 +26,7 @@ function defaultExe() {
 const EXE = process.env.VERIFYTOOL_EXE || defaultExe();
 const V1 = path.join(path.dirname(ROOT), "课酬支付信息核对");
 const XLSX = path.join(V1, "8067课酬支付-吴美贤36290.xlsx");
-const EXPECT_MODEL = process.env.EXPECT_MODEL_STATE || "connected";
-const SHOT = process.env.VERIFYTOOL_SHOT || path.join(ROOT, "results", `gui_v3_real_${EXPECT_MODEL}.png`);
+const SHOT = process.env.VERIFYTOOL_SHOT || path.join(ROOT, "results", "gui_v3_real.png");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -103,8 +100,8 @@ async function main() {
       if (text && text.includes("通用核对工具") && text.includes("步骤 1")) break;
     }
     console.log("render text:", JSON.stringify((text || "").slice(0, 200)));
-    const renderOk = !!(text && text.includes("选择文件") && text.includes("内网模型")
-      && text.includes("Qwen") && !text.includes("MinerU") && text.includes("步骤 1"));
+    const renderOk = !!(text && text.includes("选择文件") && text.includes("本地 OCR 主解析")
+      && !text.includes("Qwen") && !text.includes("内网模型") && text.includes("步骤 1"));
     console.log("render ok:", renderOk);
 
     const info = await cdp.eval("window.__TAURI_INTERNALS__.invoke('app_info', {})");
@@ -118,49 +115,25 @@ async function main() {
       insp = await cdp.eval(`window.__TAURI_INTERNALS__.invoke('rpc', {method:'inspect', params:{path:${JSON.stringify(XLSX)}}, timeoutMs:120000})`);
       console.log("inspect:", JSON.stringify({ row_count: insp?.row_count, columns: (insp?.columns || []).length, source: insp?.source }));
 
-      inf = await cdp.eval(`window.__TAURI_INTERNALS__.invoke('rpc', {method:'infer_mapping', params:{file1:[${JSON.stringify(XLSX)}], file2:[${JSON.stringify(XLSX)}], use_ai:false}, timeoutMs:120000})`);
+      inf = await cdp.eval(`window.__TAURI_INTERNALS__.invoke('rpc', {method:'infer_mapping', params:{file1:[${JSON.stringify(XLSX)}], file2:[${JSON.stringify(XLSX)}]}, timeoutMs:120000})`);
       console.log("infer_mapping:", JSON.stringify({ file1: inf?.file1, file2: inf?.file2, sources: inf?.sources?.file1 }));
 
-      cmp = await cdp.eval(`window.__TAURI_INTERNALS__.invoke('rpc', {method:'compare', params:{file1:[${JSON.stringify(XLSX)}], file2:[${JSON.stringify(XLSX)}], record_key:['account'], use_ai:false}, timeoutMs:180000})`);
+      cmp = await cdp.eval(`window.__TAURI_INTERNALS__.invoke('rpc', {method:'compare', params:{file1:[${JSON.stringify(XLSX)}], file2:[${JSON.stringify(XLSX)}], record_key:['account']}, timeoutMs:180000})`);
       console.log("compare summary:", JSON.stringify(cmp?.summary));
     } else {
       console.log("WARN: 夹具 xlsx 不存在，跳过 inspect/infer/compare 检查");
     }
 
-    const model = await cdp.eval("window.__TAURI_INTERNALS__.invoke('get_model_config', {})");
-    console.log("model config (masked):", JSON.stringify(model));
-
-    const connA = await cdp.eval("window.__TAURI_INTERNALS__.invoke('check_model_connection', {target:'agent'})");
-    console.log("model connection agent:", JSON.stringify(connA));
-
     const upd = await cdp.eval("window.__TAURI_INTERNALS__.invoke('update_status', {})");
     console.log("update_status:", JSON.stringify({ status: upd?.status, current_version: upd?.current_version, last_checked: upd?.last_checked }));
 
-    const expectText = EXPECT_MODEL === "connected" ? "已连接" : "未连接";
-    let domModelOk = false;
-    let fullText = "";
-    for (let i = 0; i < 16; i++) {
-      await sleep(500);
-      fullText = await cdp.eval("document.body.innerText");
-      if (fullText.includes(expectText) && fullText.includes("Qwen") && !fullText.includes("MinerU")) {
-        if (EXPECT_MODEL === "connected" || fullText.includes("请登录 Aone 连接内网")) {
-          domModelOk = true;
-          break;
-        }
-      }
-    }
-    console.log("model card DOM ok:", domModelOk, "| expects:", expectText);
-
-    const qwenIconOk = await cdp.eval("(() => { const imgs = Array.from(document.querySelectorAll('img.model-icon')); return imgs.length > 0 && imgs.some((i) => i.complete && i.naturalWidth > 0); })()");
-    console.log("qwen icon rendered:", qwenIconOk);
-
-    // 打开设置，确认单 Qwen 输入、安全模式开关与「软件更新」区渲染，且不含 MinerU
+    // 打开设置，确认「软件更新」区渲染，且无 Qwen/内网模型残留
     await cdp.eval(`(() => { const b = Array.from(document.querySelectorAll('button')).find(x => x.textContent.trim() === '设置'); if (b) b.click(); })()`);
     await sleep(600);
     const setText = await cdp.eval("document.body.innerText");
     const settingsOk = !!(setText && setText.includes("软件更新") && setText.includes("检查更新")
-      && setText.includes("Qwen 模型名") && setText.includes("始终用 Qwen 交叉校验")
-      && setText.includes("自动检查") && !setText.includes("MinerU"));
+      && setText.includes("自动检查") && !setText.includes("Qwen")
+      && !setText.includes("内网模型") && !setText.includes("MinerU"));
     console.log("settings/update section ok:", settingsOk);
     mkdirSync(path.dirname(SHOT), { recursive: true });
     const shot = await cdp.send("Page.captureScreenshot", { format: "png" });
@@ -175,10 +148,7 @@ async function main() {
     );
     const ok = renderOk && pong?.pong === true && pong?.version === "3.0.2" &&
       String(info?.version || "") === "3.0.2" &&
-      fixtureOk &&
-      model?.has_api_key === true && Boolean(model?.agent_model) && !("mineru_model" in (model || {})) &&
-      connA?.state === EXPECT_MODEL && connA?.target === "agent" &&
-      domModelOk && qwenIconOk && settingsOk && upd?.current_version === info?.version;
+      fixtureOk && settingsOk && upd?.current_version === info?.version;
     console.log(ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
   } finally {
