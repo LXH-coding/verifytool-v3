@@ -119,3 +119,15 @@ limits:
     max_aspect_ratio: 2.2
     overlap: 96
     segment_max_side: 2000
+
+ocr_engine:
+  # 全页引擎：只做版面定位/行带文本（保持原 736，避免高分辨率影响表格行/表头定位）
+  fullpage_det_limit_side: 736
+  fullpage_det_limit_type: max
+  # 裁剪引擎：单元格是单行文本，关闭 det 只走 rec medium；按批识别减少逐格调用开销
+  crop_use_det: false
+  # 单格逐个识别保证输出稳定（批量 padding 会改变临界数字串识别结果）；批量接口保留可调
+  crop_batch_size: 1
+  crop_rec_batch_num: 8
+  # 按需精识：全页 fallback 高置信且通过字段校验时直接采信，仅可疑/空/低置信格子再裁剪精识
+  fullpage_trust_confidence: 0.90

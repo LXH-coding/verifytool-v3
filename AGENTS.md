@@ -40,15 +40,15 @@ D:\python.exe -X utf8 scripts\verify_package.py
 - Rust 工具链在 `D:\rust`（`RUSTUP_HOME=D:\rust\rustup`、`CARGO_HOME=D:\rust\cargo`，cargo 在 `D:\rust\cargo\bin`）；
   MSVC Build Tools 在 `D:\VSBuildTools`。运行 cargo/npm 前按需补 PATH。
 - `verifytool/__init__.py` 非 frozen 模式会 `crt_fix.preload()`（规避 onnxruntime WinError 1114）；开发/测试进程须**先 import verifytool 再 import onnxruntime/rapidocr**；冻结 sidecar 由 `build_sidecar.py` 覆盖 System32 新版 CRT。
-- 本地 OCR 引擎（RapidOCR）首次加载 1–2s、单页识别数秒（2 页扫描 PDF 冷启动约 55s），同一进程内引擎 `_OCR_LOCK` 串行；缓存命中后秒级。全流程离线，不依赖任何远程模型。
-- 本地模型组合：全页 `PP-OCRv6` det small + rec small（版面定位）；裁剪引擎 det small + **rec `PP-OCRv6` medium**（单元格精识）。`PP-OCRv6_rec_medium.onnx` 须在 `.venv/Lib/site-packages/rapidocr/models/`，由 `build_sidecar.py --collect-data rapidocr` 打包。
+- 本地 OCR 引擎（RapidOCR）首次加载 1–2s；按需裁剪精识后 122 行长截图冷启动约 **78–83s**（优化前约 288–346s），2 页扫描 PDF 约 **54–71s**；同一进程内引擎 `_OCR_LOCK` 串行；缓存命中后秒级。全流程离线，不依赖任何远程模型。
+- 本地模型组合：全页 `PP-OCRv6` det small + rec small（版面定位）；裁剪引擎 **rec `PP-OCRv6` medium**（默认 `Global.use_det=False`，前景包围盒收紧 + 按需精识；有表格线页面账号强制裁剪；参数见 `defaults.yaml` 的 `ocr_engine` 段）。`PP-OCRv6_rec_medium.onnx` 须在 `.venv/Lib/site-packages/rapidocr/models/`，由 `build_sidecar.py --collect-data rapidocr` 打包。
 
 ## 2. 模块地图
 
 | 路径 | 职责 |
 |---|---|
 | `core/src/verifytool/models.py` | 统一数据契约：FieldValue/Record/Extraction/CompareItem/CompareResult；`SOURCES=(rule,text,ocr)`；from_dict 兼容旧来源值（`mineru`/`model`）→ `ocr` |
-| `ocr/` | 本地 OCR 主解析（自 v2 迁移）：`engine.py`（RapidOCR PP-OCRv6 双引擎 + `_OCR_LOCK`；裁剪 rec medium）、`layout.py`（OpenCV 版面几何/表格线/列）、`quality.py`（本地质量守卫：风险页/歧义字段降级 0.60）、`long_image.py`（长图判定）、`source.py`（图像来源工具）、`extract.py`（页/段编排、逐格置信度、诊断与风险标记） |
+| `ocr/` | 本地 OCR 主解析（自 v2 迁移）：`engine.py`（RapidOCR PP-OCRv6 双引擎 + `_OCR_LOCK`；裁剪 rec medium、无 det、前景收紧、批量/单格识别入口）、`layout.py`（OpenCV 版面几何/表格线/列）、`quality.py`（本地质量守卫：风险页/歧义字段降级 0.60）、`long_image.py`（长图判定）、`source.py`（图像来源工具）、`extract.py`（页/段编排、按需精识、逐格置信度、诊断与风险标记） |
 | `extractors/` | 抽取器注册表：`rule` / `ocr`（`ocr_extractor.py` 延迟导入 `ocr.extract`） |
 | `matching/` | 对齐（记录键/姓名兜底/行号）、比对（低置信→pending）、自动映射推断（纯本地：表头别名 + 内容特征 + 两侧同值交集）、合并、自检 |
 | `rpc/server.py` | stdio JSON-lines 协议（无模型桥接）；启动预载重型模块（`cv2/numpy/onnxruntime` 等，规避 Windows 线程读 stdin 时 import 原生扩展卡死，不预载 rapidocr 引擎） |
@@ -62,7 +62,7 @@ D:\python.exe -X utf8 scripts\verify_package.py
 | `scripts/build_release.py` / `publish_release.py` | 构建 NSIS + 生成签名 `latest.json` / gh 发布私有 Release |
 | `scripts/build_sidecar.py` | PyInstaller onedir：`--collect-data rapidocr`、保留 cv2/numpy/onnxruntime/rapidocr、prune opencv ffmpeg DLL、CRT 覆盖 |
 | `scripts/verify_package.py` | 发布产物/静默安装/签名/冻结 sidecar 含本地 OCR 依赖与 PP-OCRv6 模型（含裁剪 rec medium）/冒烟校验 |
-| `scripts/eval_ocr.py` | 本地 OCR 引擎评测（准确率 / CER / 耗时 / 内存；baseline 显式 small、crop_rec_medium 等变体） |
+| `scripts/eval_ocr.py` | 本地 OCR 引擎评测（准确率 / CER / 耗时 / 内存；分全页/2x/3x 裁剪指标；baseline 显式 small、crop_rec_medium 等变体） |
 | `docs/update.md` | 自动更新 runbook（密钥/Secrets/发布/回滚/本地测试 Feed/负向测试） |
 
 ## 3. 必须守的规则
@@ -81,16 +81,17 @@ D:\python.exe -X utf8 scripts\verify_package.py
 12. **数据目录**：`settings::data_dir` 固定 `%APPDATA%\com.verifytool.desktop`（settings.json / tasks.db / logs / audit），不得写安装目录。
 13. **安装形态**：仅 NSIS 用户级（`installMode=currentUser`），无 MSI/便携包；升级用 `/S /D=<安装目录>` 静默覆盖。
 14. **UI 为 Apple 浅色设计系统**：改配色后跑 `node scripts/check_contrast.mjs` 全部 ≥ 4.5:1；保留 focus-visible / aria-label / reduced-motion。
-15. **改动后跑回归**：核心两套测试 + `cargo test --lib` + `node scripts/check_contrast.mjs` + `npm run build`；本地 OCR 离线回归用真实夹具 `compare_files(...)`（无需网络，冷启动约 55s/2 页）；真实夹具不入库。
+15. **改动后跑回归**：核心两套测试 + `cargo test --lib` + `node scripts/check_contrast.mjs` + `npm run build`；本地 OCR 离线回归用真实夹具 `compare_files(...)`（无需网络，冷启动截图约 78–83s / 2 页 PDF 约 54–71s）；真实夹具不入库。
 
 ## 4. 验证基线
 
 | 命令 | 覆盖 | 耗时 |
 |---|---|---|
-| `core\tests\test_core_contracts.py` | 核心契约：数据契约与旧来源值（mineru/model）→`ocr` 兼容、校验、低置信 pending、长图切段、本地质量守卫（风险页/歧义降级）、引擎参数（裁剪 rec medium）、注册表/配置、存储、表格端到端、页编号统一、文件1 主体、自动映射（纯本地）、缓存 | 秒级 |
+| `core\tests\test_core_contracts.py` | 核心契约：数据契约与旧来源值（mineru/model）→`ocr` 兼容、校验、低置信 pending、长图切段、本地质量守卫（风险页/歧义降级）、引擎参数（裁剪 rec medium/无 det）、按需精识/空白短路/批量顺序/前景收紧/有表格线页账号强制裁剪、注册表/配置、存储、表格端到端、页编号统一、文件1 主体、自动映射（纯本地）、缓存 | 秒级 |
 | `core\tests\test_rpc_protocol.py` | sidecar 协议（ping 3.0.2 / model_info 已移除 / headers / inspect / infer_mapping / extract / compare / 错误 / shutdown） | 秒级 |
 | `cd src-tauri && cargo test --lib` | 4 项：版本比较、SHA256SUMS 解析、验签往返与篡改拒绝、Feed 解析（篡改哈希/缺签名/清单未覆盖安装包拒绝） | 编译后秒级 |
-| 真实课酬 PDF × xlsx | 32/32 一致、合计 36290 双向对平（本地 OCR 离线主解析，2 页扫描件冷启动约 55s；缓存后秒级） | 慢（离线） |
+| 真实课酬 PDF × xlsx | 32/32 一致、合计 36290 双向对平（本地 OCR 离线主解析，2 页扫描件冷启动约 54–71s；缓存后秒级） | 慢（离线） |
+| 真实长截图 × xls（122 条） | 122/122 一致、无待确认；冷启动约 78–83s（按需精识）；真实夹具不入库 | 慢（离线） |
 | `node scripts/check_contrast.mjs` | 37 组文字配色对比度全部 ≥4.5:1 | 秒级 |
 | `node scripts/check_webview.mjs` | 已安装 exe 真机 CDP：本地 OCR 文案、文件区、inspect、自动映射、compare、更新 UI、设置面板（无内网模型残留） | ~15s+ |
 | `scripts\check_sidecar_exe.py` | 冻结 sidecar 对真实扫描 PDF 调 `headers`（本地 OCR 真实冒烟，离线） | ~1min |

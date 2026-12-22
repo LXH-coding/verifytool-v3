@@ -278,9 +278,10 @@ def main():
     p_crop = oeng._engine_params(True)
     check("全页引擎保持 small（无 Rec.model_type 覆盖）",
           "Rec.model_type" not in p_full, str(p_full))
-    check("裁剪引擎 rec=PP-OCRv6 medium、cls 关闭",
+    check("裁剪引擎 rec=PP-OCRv6 medium、cls/det 关闭",
           p_crop.get("Rec.model_type") is ModelType.MEDIUM
-          and p_crop.get("Global.use_cls") is False, str(p_crop))
+          and p_crop.get("Global.use_cls") is False
+          and p_crop.get("Global.use_det") is False, str(p_crop))
     r_risk = _rec(conf=0.95, source="ocr", page=1)
     r_risk2 = _rec(conf=0.95, source="ocr", page=2)
     ext_q = Extraction(path="x.png", kind="image", headers=["姓名", "账号", "金额"],
@@ -451,16 +452,21 @@ def main():
         ox.get_crop_engine = orig_getcrop
 
     try:
-        def _fake_crop_cols(engine, img, x0, x1, y0, y1, scale=1):
-            cx = (x0 + x1) / 2
-            if cx < 100:
-                return ("张三", 0.92) if scale == 2 else ("张二", 0.80)
-            if cx < 200:
-                return ("6226090100262290", 0.95)
-            return ("abc", 0.90)
+        def _fake_batch_cols(engine, img, specs, batch_size=None):
+            out = []
+            for x0, x1, y0, y1, scale in specs:
+                cx = (x0 + x1) / 2
+                if cx < 100:
+                    out.append(("张三", 0.92) if scale == 2 else ("张二", 0.80))
+                elif cx < 200:
+                    out.append(("6226090100262290", 0.95))
+                else:
+                    out.append(("abc", 0.90))
+            return out
 
+        orig_batch = ox.ocr_crop_scored_batch
         ox.get_crop_engine = lambda: None
-        ox.ocr_crop_scored = _fake_crop_cols
+        ox.ocr_crop_scored_batch = _fake_batch_cols
         bands = [(0, 40), (40, 80)]
         intervals = [(0, 100), (100, 200), (200, 300)]
         columns = [{"idx": 0, "interval": (0, 100), "header": "姓名"},
@@ -490,6 +496,7 @@ def main():
     finally:
         ox.get_crop_engine = orig_getcrop
         ox.ocr_crop_scored = orig_crop
+        ox.ocr_crop_scored_batch = orig_batch
 
     # 混合 PDF：文本页 page=1 + 扫描页 page=2（页内 2 段）→ 页编号统一、diag 不重复累计
     import pymupdf
@@ -700,7 +707,7 @@ def main():
     holder = {"items": segs_items[0]}
     orig = {k: getattr(ox, k) for k in
             ("deskew", "detect_lines", "image_text_height", "ocr_items",
-             "get_ocr_engine", "get_crop_engine", "_refine_cell_scored")}
+             "get_ocr_engine", "get_crop_engine", "ocr_crop_scored_batch")}
     try:
         ox.deskew = lambda img: (img, 0.0)
         ox.detect_lines = lambda img: ([], [])
@@ -708,8 +715,8 @@ def main():
         ox.ocr_items = lambda eng, work, scale_back=1.0: list(holder["items"])
         ox.get_ocr_engine = lambda: None
         ox.get_crop_engine = lambda: None
-        ox._refine_cell_scored = lambda eng, img, x0, x1, band, fallback, fb_score, field, cfg: (
-            fallback, fb_score or 0.95, False)
+        ox.ocr_crop_scored_batch = lambda eng, img, specs, batch_size=None: [
+            ("", 0.0) for _ in specs]
         img_np = np.full((300, 1200, 3), 255, dtype=np.uint8)
         d1 = ox._new_scan_diag()
         r1, _t1, c1, fc1 = ox._extract_scan_image(img_np, 1, cfg, prior=None, diag=d1, seg=1)
@@ -773,6 +780,167 @@ def main():
     finally:
         for k, v in orig.items():
             setattr(ox, k, v)
+
+    print("[19] 批量裁剪：2x 一致不跑 3x / 空白格短路 / 批量顺序与结果")
+    from verifytool.ocr import engine as oxe
+    orig_batch = ox.ocr_crop_scored_batch
+    orig_getcrop = ox.get_crop_engine
+    orig_ink = ox.crop_has_ink
+    orig_fuzzy = ox.fuzzy_match
+    try:
+        ox.get_crop_engine = lambda: None
+        bands = [(0, 40)]
+        intervals = [(0, 100), (100, 200), (200, 300)]
+        columns = [{"idx": 0, "interval": (0, 100), "header": "姓名"},
+                   {"idx": 1, "interval": (100, 200), "header": "账号"},
+                   {"idx": 2, "interval": (200, 300), "header": "金额"}]
+        field_col = {"name": 0, "account": 1, "amount": 2}
+        items = [
+            {"x0": 5, "x1": 60, "y0": 5, "y1": 30, "cx": 32, "cy": 18,
+             "text": "张三", "score": 0.90},
+            {"x0": 110, "x1": 190, "y0": 5, "y1": 30, "cx": 150, "cy": 18,
+             "text": "6226090100262290", "score": 0.95},
+            {"x0": 210, "x1": 260, "y0": 5, "y1": 30, "cx": 235, "cy": 18,
+             "text": "100.00", "score": 0.90},
+        ]
+        calls = []
+
+        def _same_batch(engine, img, specs, batch_size=None):
+            calls.append([s[4] for s in specs])
+            out = []
+            for x0, x1, y0, y1, scale in specs:
+                cx = (x0 + x1) / 2
+                if cx < 100:
+                    out.append(("张三", 0.90))
+                elif cx < 200:
+                    out.append(("6226090100262290", 0.95))
+                else:
+                    out.append(("100.00", 0.90))
+            return out
+
+        ox.ocr_crop_scored_batch = _same_batch
+        diag_o = ox._new_scan_diag()
+        rows_o, _t, _c, _f = ox._scan_rows(
+            1, 1, None, bands, intervals, columns, field_col, items, 0, cfg, diag_o)
+        check("可信 fallback（高置信+校验通过+单文本框）直接采信，不调用裁剪",
+              calls == [] and rows_o[0].fields["name"].raw == "张三"
+              and rows_o[0].fields["account"].raw == "6226090100262290"
+              and rows_o[0].fields["amount"].raw == "100.00",
+              f"{calls} {diag_o}")
+
+        low_items = [dict(it, score=0.70) for it in items]
+        ox.ocr_crop_scored_batch = _same_batch
+        diag_l = ox._new_scan_diag()
+        rows_l, _t, _c, _f = ox._scan_rows(
+            1, 1, None, bands, intervals, columns, field_col, low_items, 0, cfg, diag_l)
+        check("2x 与低置信 fallback 一致时不触发 3x（仅一次 2x 批量）",
+              calls == [[2, 2, 2]] and diag_l["ambiguous_cells"] == 0
+              and rows_l[0].fields["name"].raw == "张三"
+              and rows_l[0].fields["account"].raw == "6226090100262290"
+              and rows_l[0].fields["amount"].raw == "100.00",
+              f"{calls} {diag_l}")
+
+        # 批量返回顺序与输入 specs 一一对应（按字段位置返回不同值）
+        calls.clear()
+
+        def _ordered_batch(engine, img, specs, batch_size=None):
+            calls.append([s[4] for s in specs])
+            vals = [("李四", 0.91), ("6226090100262291", 0.92), ("200.00", 0.93)]
+            return vals[:len(specs)]
+
+        ox.ocr_crop_scored_batch = _ordered_batch
+        diag_p = ox._new_scan_diag()
+        rows_p, _t, _c, _f = ox._scan_rows(
+            1, 1, None, bands, intervals, columns, field_col, low_items, 0, cfg, diag_p)
+        check("批量识别结果按 specs 顺序回填到对应字段",
+              calls == [[2, 2, 2], [3, 3, 3]]
+              and rows_p[0].fields["name"].raw == "李四"
+              and rows_p[0].fields["account"].raw == "6226090100262291"
+              and rows_p[0].fields["amount"].raw == "200.00",
+              f"{calls} {[rows_p[0].fields[f].raw for f in ('name', 'account', 'amount')]}")
+
+        # 校验失败的高置信 fallback 仍需裁剪精识（仅对失败字段发批量）
+        bad_items = [
+            {"x0": 5, "x1": 60, "y0": 5, "y1": 30, "cx": 32, "cy": 18,
+             "text": "张三", "score": 0.95},
+            {"x0": 110, "x1": 150, "y0": 5, "y1": 30, "cx": 130, "cy": 18,
+             "text": "123", "score": 0.95},
+            {"x0": 210, "x1": 260, "y0": 5, "y1": 30, "cx": 235, "cy": 18,
+             "text": "100.00", "score": 0.95},
+        ]
+        calls.clear()
+
+        def _fix_account_batch(engine, img, specs, batch_size=None):
+            calls.append([s[4] for s in specs])
+            return [("6226090100262290", 0.95) for _ in specs]
+
+        ox.ocr_crop_scored_batch = _fix_account_batch
+        diag_f = ox._new_scan_diag()
+        rows_f, _t, _c, _f = ox._scan_rows(
+            1, 1, None, bands, intervals, columns, field_col, bad_items, 0, cfg, diag_f)
+        check("高置信但校验失败的 fallback 触发裁剪精识",
+              calls == [[2], [3]] and rows_f[0].fields["account"].raw == "6226090100262290",
+              f"{calls} {rows_f[0].fields['account'].raw}")
+
+        # 空白单元格：fallback 为空且裁剪区无前景 → 不发起任何批量裁剪
+        blank_calls = []
+        ox.crop_has_ink = lambda img, x0, x1, y0, y1: False
+        ox.fuzzy_match = lambda *a, **kw: False
+
+        def _blank_batch(engine, img, specs, batch_size=None):
+            blank_calls.append([s[4] for s in specs])
+            return [("", 0.0) for _ in specs]
+
+        ox.ocr_crop_scored_batch = _blank_batch
+        empty_items = [
+            {"x0": 5, "x1": 40, "y0": 5, "y1": 30, "cx": 20, "cy": 18,
+             "text": "", "score": 0.0},
+            {"x0": 110, "x1": 150, "y0": 5, "y1": 30, "cx": 130, "cy": 18,
+             "text": "", "score": 0.0},
+            {"x0": 210, "x1": 250, "y0": 5, "y1": 30, "cx": 230, "cy": 18,
+             "text": "", "score": 0.0},
+        ]
+        diag_b = ox._new_scan_diag()
+        rows_b, _t, _c, _f = ox._scan_rows(
+            1, 1, None, bands, intervals, columns, field_col, empty_items, 0, cfg, diag_b)
+        check("空白格短路：不发起批量裁剪（0 次）且不产生记录",
+              blank_calls == [] and not rows_b
+              and diag_b["ambiguous_cells"] == 0, f"{blank_calls} {diag_b}")
+
+        # 有表格线页面（扫描件）账号强制裁剪，姓名/金额高置信 fallback 仍可直接采信
+        calls.clear()
+        ox.ocr_crop_scored_batch = _same_batch
+        diag_g = ox._new_scan_diag()
+        rows_g, _t, _c, _f = ox._scan_rows(
+            1, 1, None, bands, intervals, columns, field_col, items, 0, cfg,
+            diag_g, has_grid=True)
+        check("有表格线页面账号强制裁剪、姓名/金额仍采信 fallback",
+              calls == [[2]] and rows_g[0].fields["account"].raw == "6226090100262290",
+              f"{calls} {rows_g[0].fields['account'].raw}")
+
+        # 裁剪收紧：去边线/噪点，只保留文字主体；空白图返回 None
+        arr = np.full((80, 200, 3), 255, dtype=np.uint8)
+        arr[0:2, :, :] = 0
+        arr[:, 0:2, :] = 0
+        for bx in range(40, 160, 12):
+            arr[30:50, bx:bx + 6, :] = 40
+        t_tight = oxe._tighten_crop(arr)
+        check("_tighten_crop 去除边线/噪点并保留文字主体",
+              t_tight is not None and t_tight.shape[0] <= 32
+              and 110 <= t_tight.shape[1] <= 140,
+              str(None if t_tight is None else t_tight.shape))
+        check("_tighten_crop 空白裁剪返回 None",
+              oxe._tighten_crop(np.full((40, 100, 3), 255, dtype=np.uint8)) is None)
+
+        # 单引擎参数：裁剪 det 关闭 + rec_batch_num
+        p = oxe._engine_params(True, cfg)
+        check("裁剪引擎 use_det=False 且配置 rec_batch_num",
+              p.get("Global.use_det") is False and p.get("Rec.rec_batch_num") == 8)
+    finally:
+        ox.ocr_crop_scored_batch = orig_batch
+        ox.get_crop_engine = orig_getcrop
+        ox.crop_has_ink = orig_ink
+        ox.fuzzy_match = orig_fuzzy
 
     print(f"\n共 {len(OK) + len(FAILED)} 项，通过 {len(OK)} 项")
     if FAILED:

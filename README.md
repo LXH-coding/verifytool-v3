@@ -3,7 +3,7 @@
 以「文件2（基准侧）」核对「文件1（明细表）」，逐字段比对 **姓名 / 账号 / 金额**，标出差异并导出 Excel 报告。
 
 v3 以**本地 OCR 主解析**（RapidOCR PP-OCRv6 + OpenCV 版面几何）为核心，全程离线、逐格置信度；
-全页引擎使用 PP-OCRv6 small 做版面定位，单元格裁剪引擎使用 PP-OCRv6 det small / **rec medium** 做精识；
+全页引擎使用 PP-OCRv6 small 做版面定位，单元格按需裁剪精识（无表格线页关闭 det、前景包围盒收紧 + **rec medium**；有表格线扫描页账号强制裁剪；全页 fallback 高置信且通过字段校验时直接采信）；
 风险页与歧义字段由**本地确定性质量守卫**降级为 0.60 置信进入「待确认」，并保留 **带 ed25519 签名的自动更新**：
 `规则/文本层 → 本地 OCR（逐格置信度）→ 确定性校验与本地质量守卫 → 待确认队列`。
 
@@ -17,6 +17,7 @@ v3 以**本地 OCR 主解析**（RapidOCR PP-OCRv6 + OpenCV 版面几何）为�
   - Excel/CSV：规则抽取（`source=rule`）；
   - 文本层 PDF：pdfplumber 确定性解析（`source=text`）；
   - 图片/扫描件 PDF：RapidOCR PP-OCRv6 + OpenCV 版面几何（`ocr/`）逐格识别并给出逐格置信度（`source=ocr`）；
+  - **按需裁剪精识**：全页 fallback 高置信（默认 ≥0.90）且通过字段校验/单文本框检查时直接采信；低置信、校验失败、空值/歧义或（有表格线页面的）账号列才做单元格裁剪精识（无表格线页 `Global.use_det=False` + 前景包围盒收紧，减少逐格检测与空白格浪费；候选不一致仍做 3x 复核）；
   - **本地质量守卫**：无表格线（no_grid）、无表头（no_header）、列风险（column_risk）或扫描段失败（failed）等风险页，OCR 字段置信度封顶 `0.60` 并追加「已降级待确认」说明；单元格 2x/3x 识别候选互异时同样降级；低置信（< 0.80）字段不直接判「差异」，进入「待确认」队列；
   - 本地 OCR 整文件失败时直接抛出可操作错误（如「未识别到表头行」），不静默放行。
 - **每条字段自带 `source`（`rule/text/ocr`）与 `confidence`**
@@ -36,7 +37,7 @@ v3 以**本地 OCR 主解析**（RapidOCR PP-OCRv6 + OpenCV 版面几何）为�
 | 桌面壳 | Tauri 2（Rust）· 系统 WebView2 |
 | 前端 | React 18 + TypeScript + Vite |
 | 核心 | Python 3.12（无 UI 依赖）· openpyxl / xlrd / pdfplumber / PyMuPDF / Pillow |
-| 本地 OCR（主解析） | 全页 **RapidOCR PP-OCRv6 small**（det+rec）+ 裁剪引擎 **det small / rec PP-OCRv6 medium**（rapidocr + onnxruntime + opencv-python-headless + numpy，离线、逐格置信度） |
+| 本地 OCR（主解析） | 全页 **RapidOCR PP-OCRv6 small**（det+rec）+ 按需裁剪精识 **rec PP-OCRv6 medium**（无表格线页关 det + 前景包围盒收紧；有表格线页账号强制裁剪；rapidocr + onnxruntime + opencv-python-headless + numpy，离线、逐格置信度） |
 | 质量兜底 | 本地确定性质量守卫（风险页 / 歧义字段降级 0.60 待确认），不依赖远程模型 |
 | 自动更新 | Rust 自研：GitHub 私有 Releases / 静态 Feed、ed25519-dalek、SHA-256、NSIS `/S` 静默覆盖 + 回滚 |
 | 存储 | SQLite（stdlib sqlite3）+ JSONL 审计 |
@@ -131,7 +132,8 @@ node scripts\check_webview.mjs                                    # 真机 WebVi
 
 ## 本地模型说明
 
-- 已评测组合：全页 PP-OCRv6 small + 裁剪 det small / rec PP-OCRv6 medium（真实截图 122 条，三字段准确率 100%、CER 0；相比全 small 整图耗时 +50%、内存 +52MB、模型 +53MB）。
+- 已评测组合：全页 PP-OCRv6 small + 按需裁剪 rec PP-OCRv6 medium（真实截图 122 条，三字段准确率 100%、CER 0；优化后冷启动约 **78–83s**，优化前约 **288–346s**，约 3.5–4.4×；峰值内存约 359MB；2 页扫描 PDF 32/32，约 **54–71s**，优化前约 79s）。
+- 性能参数集中在 `core/src/verifytool/config/defaults.yaml` 的 `ocr_engine` 段（`fullpage_det_limit_side`、`crop_use_det`、`crop_batch_size`、`fullpage_trust_confidence` 等）。
 - `PP-OCRv6_rec_medium.onnx` 需放入 `.venv/Lib/site-packages/rapidocr/models/`，由 `build_sidecar.py --collect-data rapidocr` 打包。
 
 ## 测试数据
