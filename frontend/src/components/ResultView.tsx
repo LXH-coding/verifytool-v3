@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { FIELD_LABEL, FIELD_KEYS, PROBLEM_STATUSES, SOURCE_LABEL, STATUS_LABEL } from "../types";
 import type { CompareItem, CompareResult, FieldValue, Mapping } from "../types";
 import { pct } from "../lib";
-import { Icon, Segmented, StatusBadge } from "./ui";
+import { Icon, StatusBadge } from "./ui";
 
 export type ResultTab = "problems" | "ok" | "all";
 
@@ -87,12 +87,6 @@ export default function ResultView({
     return mapping?.[field]?.[idx] || map[field] || FIELD_LABEL[field];
   };
 
-  const tabOptions: { value: ResultTab; label: string; count: number }[] = [
-    { value: "problems", label: "对不上", count: problemCount },
-    { value: "ok", label: "一致", count: ok },
-    { value: "all", label: "全部（文件1）", count: total },
-  ];
-
   const filterOptions = [
     { key: "all", label: "全部问题", count: problemCount },
     ...PROBLEM_STATUSES.map((st) => ({ key: st, label: STATUS_LABEL[st], count: statusCounts[st] || 0 })),
@@ -111,47 +105,50 @@ export default function ResultView({
         </div>
       )}
 
-      <div className="summary-grid">
-        <div className="sum-block">
-          <div className="sum-label">文件1 记录</div>
-          <div className="sum-value">{total}<span className="sum-unit">条</span></div>
-        </div>
-        <div className={`sum-block ${problemCount > 0 ? "sum-problem" : ""}`}>
-          <div className="sum-label">对不上</div>
-          <div className="sum-value">{problemCount}<span className="sum-unit">条</span></div>
-          <div className="sum-note">
-            {problemCount > 0
-              ? `差异 ${diff} · 待确认 ${pending} · 疑似 ${suspect} · 未找到 ${unmatched}`
-              : "全部对上"}
+      <div className="summary-bar">
+        <div className="summary-metrics" role="group" aria-label="核对结果分类">
+          <button
+            type="button"
+            className={`sum-metric ${tab === "all" ? "is-on" : ""}`}
+            aria-pressed={tab === "all"}
+            onClick={() => onTab("all")}
+          >
+            <span className="sum-metric-label">文件1 记录</span>
+            <span className="sum-metric-value">{total}</span>
+            <span className="sum-metric-unit">条</span>
+          </button>
+          <button
+            type="button"
+            className={`sum-metric sum-problem ${problemCount > 0 ? "has-problem" : ""} ${tab === "problems" ? "is-on" : ""}`}
+            aria-pressed={tab === "problems"}
+            onClick={() => onTab("problems")}
+          >
+            <span className="sum-metric-label">对不上</span>
+            <span className="sum-metric-value">{problemCount}</span>
+            <span className="sum-metric-unit">条</span>
+            <span className="sum-metric-note">
+              {problemCount > 0
+                ? `差异 ${diff} · 待确认 ${pending} · 疑似 ${suspect} · 未找到 ${unmatched}`
+                : "全部对上"}
+            </span>
+          </button>
+          <button
+            type="button"
+            className={`sum-metric sum-ok ${ok > 0 ? "has-ok" : ""} ${tab === "ok" ? "is-on" : ""}`}
+            aria-pressed={tab === "ok"}
+            onClick={() => onTab("ok")}
+          >
+            <span className="sum-metric-label">一致</span>
+            <span className="sum-metric-value">{ok}</span>
+            <span className="sum-metric-unit">条</span>
+          </button>
+          <div className="sum-metric sum-neutral">
+            <span className="sum-metric-label">文件2 另有</span>
+            <span className="sum-metric-value">{file2Only}</span>
+            <span className="sum-metric-unit">条</span>
+            <span className="sum-metric-note">不计入问题</span>
           </div>
         </div>
-        <div className={`sum-block ${ok > 0 ? "sum-ok" : ""}`}>
-          <div className="sum-label">一致</div>
-          <div className="sum-value">{ok}<span className="sum-unit">条</span></div>
-        </div>
-        <div className="sum-block sum-neutral">
-          <div className="sum-label">文件2 另有</div>
-          <div className="sum-value">{file2Only}<span className="sum-unit">条</span></div>
-          <div className="sum-note">未参与核对，不计入问题</div>
-        </div>
-      </div>
-
-      <div className="sum-foot">
-        <span>以文件2 为基准核对文件1，只列出文件1 记录的对上情况。</span>
-        <span className="sum-money">
-          文件1 合计 <b>{s.file1_amount_total ?? "—"}</b>
-          <span className="dot-sep" aria-hidden="true">·</span>
-          文件2 合计 <b>{s.file2_amount_total ?? "—"}</b>
-        </span>
-      </div>
-
-      <div className="result-toolbar">
-        <Segmented
-          ariaLabel="核对结果分类"
-          options={tabOptions}
-          value={tab}
-          onChange={onTab}
-        />
         {tab === "problems" && problemCount > 0 && (
           <div className="filter-chips" role="group" aria-label="按问题类型筛选">
             {filterOptions.map((o) => (
@@ -167,6 +164,11 @@ export default function ResultView({
             ))}
           </div>
         )}
+        <span className="sum-money">
+          文件1 合计 <b>{s.file1_amount_total ?? "—"}</b>
+          <span className="dot-sep" aria-hidden="true">·</span>
+          文件2 合计 <b>{s.file2_amount_total ?? "—"}</b>
+        </span>
       </div>
 
       {filtered.length === 0 ? (

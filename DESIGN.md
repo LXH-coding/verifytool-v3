@@ -49,9 +49,10 @@ rounded:
   full: 9999px
 spacing:
   xxs: 4px
+  row: 6px
   xs: 8px
   sm: 12px
-  md: 17px
+  md: 16px
   lg: 24px
   xl: 32px
   xxl: 48px
@@ -180,9 +181,9 @@ Windows 上 SF Pro 自动回退到 Segoe UI / Microsoft YaHei UI；本项目不�
 | 项目角色 | Apple 对应 token | 字号/行高 | 字重 | 字距 | 使用位置 |
 |---|---|---|---|---|---|
 | 品牌标题 | caption-strong | 14px / 1.29 | 600 | 0 | 工具栏产品名（配 12px 版本号与“本地 OCR”标签） |
-| 栏目标题 | tagline | 21px / 1.19 | 600 | +0.231px | `.section-title` |
+| 栏目标题 | body-strong | 17px / 1.24 | 600 | -0.374px | `.section-title`（与 12px 步骤标签同行，说明第二行） |
 | 弹层/抽屉/空态标题 | body-strong | 17px / 1.24 | 600 | -0.374px | inspector/sheet/empty-title |
-| 汇总大数 | lead | 28px / 1.14 | 400 | +0.196px | `.sum-value`（tabular-nums） |
+| 摘要指标数 | headline | 20px / 1.1 | 600 | 0 | `.sum-metric-value`（tabular-nums） |
 | 卡片统计数 | tagline | 21px / 1.19 | 600 | 0 | `.stat-num`（tabular-nums） |
 | 正文 / 控件 | caption / button-utility | 14px / 1.43 | 400 | -0.224px | body、按钮、输入、设置行 |
 | 强调标签 | caption-strong | 14px / 1.29 | 600 | -0.224px | 表单标签、字段名 |
@@ -218,12 +219,17 @@ Windows 上 SF Pro 自动回退到 Segoe UI / Microsoft YaHei UI；本项目不�
   （`--surface-chip-translucent`/`--fill-2`）、ink 图标；28–32px 桌面紧凑尺寸。
 - 所有按钮 active 统一 `scale(0.95)`（Apple 全系统微交互）。
 
-### 4.2 分段控件
+### 4.2 结果摘要指标条（替代分段控件）
 
-- 轨道：`--bg-grouped`/Parchment 背景 + 2px padding + pill 圆角 9999px；无阴影。
-- 选项：高度 28px、pill 圆角、14px/400（选中 600）；hover 白色 55% 底；选中为白色 Canvas
-  + 1px Hairline；选中计数用 `--accent-text` + `--accent-tint`。
-- 焦点统一 `2px solid var(--accent-focus)`；禁用 opacity .42。
+- `.summary-bar`：Parchment 分组底、圆角 11px、padding `8px 12px`、gap 8px、flex-wrap、无阴影；
+  内含四项指标、问题筛选 chip 与右侧合计金额，窄屏自动换行（桌面通常约 49px 单行）。
+- `.sum-metric`：min-height 28px、padding `4px 8px`、圆角 8px、透明底；可点击项为 button，
+  用 `aria-pressed` 表示当前表格视图；hover `--fill-3`，选中态为白色 Canvas + 1px Hairline；
+  不使用投影。数字 20px/600 Display tabular-nums，标签/单位/细分小字 12px `--label-2`；
+  “对不上 > 0”用 `--diff-text`，“一致 > 0”用 `--ok-text`，“文件2 另有”为不可点击中性项。
+- `.filter-chip`：高 28px、pill 圆角、12px/400；选中为 `--accent-tint` + `--accent` 边框 +
+  `--accent-text`，仅在“对不上”视图显示，并直接排在摘要条内。
+- 原 `.segmented/.seg-btn/.seg-count` 轨道已移除，不再新增第二套分类切换控件。
 
 ### 4.3 开关（Apple 平台控件例外）
 
@@ -241,29 +247,32 @@ Windows 上 SF Pro 自动回退到 Segoe UI / Microsoft YaHei UI；本项目不�
 ### 4.5 卡片与容器
 
 - 卡片（`.intake-card` / `.mapping-card` / `.run-log-card` / `.result-card` / `.empty-card`）：
-  Canvas `#ffffff` + 1px Hairline + 圆角 `--radius-lg` 18px + **无投影**；padding 统一 16px；
-  卡片之间以 Parchment 画布和 24px 步骤间距分隔，卡片内部区块间距 12px。
+  Canvas `#ffffff` + 1px Hairline + 圆角 `--radius-lg` 18px + **无投影**；padding 统一 12px；
+  卡片内部区块间距 8px，步骤间距 16px。
 - 分组容器（`.set-group`）：Parchment 底、圆角 `--radius-lg` 18px；行高度 ≥44px（触控/设置适配）。
-- 步骤1 文件卡：空态约 140–160px（头行 + 单行拖拽/粘贴区 + 一行简短支持说明），去掉重复的
-  “尚未选择文件”和底部长文案；拖拽区 `.intake-drop` 为浅灰 Parchment 填充、**无虚线边框**、
-  圆角 11px，hover/dragover 用 `--accent-tint` / 边框 Action Blue 提示，不再框套框。
-- 步骤2 双卡：`.step2-grid` 左右并排，宽比 `1.35 : 1`（`minmax(0,1.35fr) minmax(0,1fr)`，
-  gap 16px，等高拉伸）；左侧字段映射卡、右侧运行日志卡，`≤900px` 折单列。
-- 映射卡：列头 + 三行紧凑映射始终展开（行高约 56px，`80px + 2×1fr` 栅格、gap 16px）；
-  每行仅保留下拉框，不显示来源/置信度/证据文字，下拉占满列宽。未选文件或列未加载时
-  下拉禁用并显示 `—`；有文件后恢复 `（未映射）` + 列选项。操作按钮行与运行状态条留在映射卡底部。
-- 运行日志卡：与映射卡同款白底/Hairline/18px 圆角/16px padding/无投影；卡片头为
+- 步骤1 文件卡：空态约 140px、单文件约 189px（头行 + 单行拖拽/粘贴区 + 文件 chip + 统计行），
+  保留拖拽区、chips、统计与错误重试；拖拽区 `.intake-drop` 高度约 40px、浅灰 Parchment 填充、
+  **无虚线边框**、圆角 11px，hover/dragover 用 `--accent-tint` / 边框 Action Blue 提示；
+  统计区 padding-top 8px。
+- 步骤2 双卡：`.step2-grid` 左右 1 : 1 等高拉伸（`repeat(2, minmax(0, 1fr))`，gap 16px，
+  1232 内容宽下各约 608px）；左侧字段映射卡、右侧运行日志卡，`≤900px` 折单列。
+- 映射卡：列头 + 三行紧凑映射始终展开（行高约 45px，`80px + 2×1fr` 栅格、gap 16px、
+  padding `6px 0`）；每行仅保留下拉框，不显示来源/置信度/证据文字，下拉占满列宽。
+  未选文件或列未加载时下拉禁用并显示 `—`；有文件后恢复 `（未映射）` + 列选项。
+  操作按钮行（padding-top 8px）与运行状态条（margin-top 8px）留在映射卡底部。
+- 运行日志卡：与映射卡同款白底/Hairline/18px 圆角/12px padding/8px gap/无投影；卡片头为
   “运行日志 + 数量徽章”，内容为始终展开的 `.logbox`（浅灰分组底、11px 圆角、可滚动、
   长路径 `overflow-wrap:anywhere`）；空日志显示“暂无日志”，不再折叠或隐藏。
-- 步骤3 空态：紧凑横向引导条（约 72px 高，36px 图标 + 14/600 标题 + 12px 说明），不再使用大空态卡。
+- 步骤3 空态：紧凑横向引导条（约 63px 高，36px 图标 + 14/600 标题 + 12px 说明），不再使用大空态卡。
 
 ### 4.6 表格与数据展示
 
 - 容器：Canvas 底 + 1px Hairline + 圆角 `--radius-md` 11px；保留 9 列 `min-width: 1080px`、
-  540px 最大高度与窄窗横向滚动；状态列与“文件1 行”前两列在横向滚动时 sticky 左侧固定。
-- 表头：`--table-head-bg`（Pearl `#fafafc`）、sticky、12px/600、`--label-2`、底部 Hairline；
-  数字列表头与单元格统一右对齐（`.num`），表头显示实际映射列名（回退逻辑字段名）。
-- 单元格：12px、padding `8px 10px`、底部 Hairline；行 hover `--fill-3`；
+  自适应最大高度 `clamp(200px, calc(100vh - 600px), 460px)`（1360×900 约 300px 上限、大窗至 460px）
+  与窄窗横向滚动；状态列与“文件1 行”前两列在横向滚动时 sticky 左侧固定。
+- 表头：`--table-head-bg`（Pearl `#fafafc`）、sticky、12px/600、`--label-2`、底部 Hairline、
+  padding `6px 10px`（约 30px 高）；数字列表头与单元格统一右对齐（`.num`），表头显示实际映射列名。
+- 单元格：12px、padding `6px 10px`（行高约 35px）、底部 Hairline；行 hover `--fill-3`；
   金额/计数右对齐并 `tabular-nums`；原因列最多 2 行（完整内容放 `title`）。
 - 状态行底色/状态徽章/筛选 chip 继续使用 2.3 语义色；同一状态概念保持同一组 token。
 - 来源标签（`.src-tag`）：10px/600、5px 圆角、来源色 token。
@@ -285,35 +294,42 @@ Windows 上 SF Pro 自动回退到 Segoe UI / Microsoft YaHei UI；本项目不�
 
 ### 4.8 步骤2 双卡与步骤3 结果区
 
-- 不再使用独立 300px 右栏；步骤2 内采用左右双卡（左字段映射、右运行日志），不恢复独立右栏。
-- **确认队列卡片已移除**：步骤3 结果区保留摘要中的“待确认”计数、`待确认` 状态徽章与
-  “待确认”筛选 chip；点击结果表行仍打开明细 inspector。
+- 不再使用独立 300px 右栏；步骤2 内采用左右 1 : 1 双卡（左字段映射、右运行日志），不恢复独立右栏。
+- **确认队列卡片已移除**：步骤3 结果区以紧凑 `.summary-bar` 呈现四项指标（文件1记录 / 对不上 /
+  一致 / 文件2另有），“对不上”内联 `差异/待确认/疑似/未找到` 小字，右侧显示两侧合计金额；
+  点击前三项切换表格视图（`全部` / `对不上` / `一致`），`对不上` 时问题类型筛选 chip 位于摘要条内
+  同一行，空间不足自动换行。点击结果表行（或聚焦后 Enter/Space）打开右侧 `DetailInspector` 抽屉；
+  保留待确认状态徽章与筛选，不重新引入确认队列。
 - **运行日志**：位于步骤2 右侧卡片，始终展开（核对开始、自动识别、导出/打开文件失败均追加日志），
   自动滚动到底部、保留最近 40 条显示，长路径 `overflow-wrap:anywhere`。
 - 核对进行中在操作区显示可见运行状态条：spinner + 当前阶段/进度文案 + “取消核对”按钮；
   取消通过 `cancel` RPC 在段/批次边界中止并保留上一次可用结果。
+- 步骤3 成功后由 `App.tsx` 平滑滚动定位；`.section` 设置 `scroll-margin-top: 64px`，
+  避免分区标题被 48px sticky 工具栏遮挡。
 
 ### 4.9 圆角与焦点
 
 - 圆角只允许：`--radius-xs: 5px`、`--radius-sm: 8px`、`--radius-md: 11px`、
   `--radius-lg: 18px`、`--radius-pill/full: 9999px`。
-- 禁止出现 6/7/9/10/12/14/16/20px 等中间值；改样式前先确认使用对应 token。
+- 圆角禁止出现 6/7/9/10/12/14/16/20px 等中间值；改样式前先确认使用对应 token（间距阶梯例外见第5节）。
 - 全局 `:focus-visible` 统一 `2px solid var(--accent-focus); outline-offset: 2px`。
 
 ---
 
 ## 5. 布局与间距
 
-- 间距阶梯：`4 / 8 / 12 / 16 / 24 / 32 / 48px`（Apple 8px 基准栅格）。
-  结构布局优先使用 8/12/16/24/32；4px 用于紧凑控件内部微调。
-- 主布局：`max-width: 1280px` 居中、左右 24px、上下 16/24px；**单栏全宽**（无独立右栏，
-  步骤2 内部左右双卡、运行日志常显右侧），步骤间距 24px；结果表 9 列在内容宽度内完整容纳。
+- 间距阶梯：`4 / 6 / 8 / 12 / 16 / 24 / 32 / 48px`（Apple 8px 基准 + 6px 紧凑行/单元格例外）。
+  结构布局优先使用 8/12/16/24/32；4px 用于紧凑控件内部，6px 仅用于映射行与表格单元格上下 padding。
+- 主布局：`max-width: 1280px` 居中、左右 24px、上下 12/16px；**单栏全宽**（无独立右栏，
+  步骤2 内部左右 1 : 1 双卡、运行日志常显右侧），步骤间距 16px；结果表 9 列在内容宽度内完整容纳。
+- 分区标题（`.section-head`）：紧凑双行高约 40px——步骤标签 + 17/600 标题同一行，12px 说明第二行，
+  右侧按钮垂直居中；`.section` gap 8px、`scroll-margin-top: 64px`。
 - 文件区：两列等宽卡片，间距 12px；`<=900px` 折单列。
 - 工具栏：高度 48px，左右 24px；品牌区为 24px 图标 + 14/600 产品名 + 12px 版本号 +
   “本地 OCR”轻标签（不重复大标题/副标题）；保留原生 Windows 标题栏。
-- 卡片 padding：统一 16px；卡片内部区块间距 12px；步骤间 24px；结构间距落在 8px 基准栅格
-  （4/8/12/16/24/32），不再使用 10/14/15/18/20px 等零散值，除控件固有高度（32/28/24px）。
-- 桌面控件尺寸：默认按钮/输入/下拉 32px、分段 28px、设置行 ≥44px；折叠条 40px；
+- 卡片 padding：统一 12px；卡片内部区块间距 8px；步骤间距 16px；结构间距落在
+  `4/6/8/12/16/24/32`，不再使用 10/14/15/17/18/20px 等零散值，除控件固有高度（32/28/24px）。
+- 桌面控件尺寸：默认按钮/输入/下拉 32px、分段/筛选 chip 28px、设置行 ≥44px；
   作为 Apple 44px 触控目标的桌面精度适配，不要求桌面鼠标控件全部 44px。
 
 ---
@@ -332,7 +348,7 @@ Windows 上 SF Pro 自动回退到 Segoe UI / Microsoft YaHei UI；本项目不�
 **规则**：
 - 卡片、按钮、文字、表格**禁止投影**；层级来自白卡 vs Parchment 与 Hairline。
 - 只有 sheet/inspector/toast 可以使用 `--shadow-overlay`；开关圆钮使用 `--shadow-knob`；
-  不得给分段控件选中态加投影。
+  不得给摘要指标选中态加投影。
 - 禁止装饰性渐变背景；深色 tile 只用于 toast 等小面积浮层。
 
 ---
@@ -353,14 +369,15 @@ Windows 上 SF Pro 自动回退到 Segoe UI / Microsoft YaHei UI；本项目不�
 
 ### Don't
 - 不要引入第二个可交互强调色或旧 Apple 蓝 `#007aff/#0071ec`；不要使用装饰渐变。
-- 不要给卡片、按钮、文字、表格加阴影；不要给分段控件选中态加投影。
+- 不要给卡片、按钮、文字、表格、摘要指标选中态加阴影。
 - 不要使用 `font-weight: 500`（Apple 梯子无 500）；不要在 12px/10px 小字上加负字距。
 - 不要混用 6/7/9/10/12/14/16/20px 圆角；不要新增未登记色值。
 - 不要在小字上使用 `#7a7a7a` 作为正文色（对比度不足）；正文/辅助用 `--label-2`。
 - 不要把业务语义色当成按钮/链接强调色；Action Blue 才是唯一交互色。
 - 不要引入外部字体/图标库；继续使用系统字体栈与内联 SVG 图标。
 - 不要改变三步流程、表格列、inspector、sheet、更新横幅与现有数据展示密度来模仿 Apple 营销页的大留白；
-  步骤2 保持左侧字段映射/右侧运行日志双卡，不恢复独立右栏，不重新引入确认队列卡片。
+  步骤2 保持左侧字段映射/右侧运行日志 1 : 1 双卡，不恢复独立右栏，不重新引入确认队列卡片；
+  不要在步骤3 重新加入固定 540px 高度或四格大摘要卡。
 
 ---
 
@@ -370,9 +387,9 @@ Windows 上 SF Pro 自动回退到 Segoe UI / Microsoft YaHei UI；本项目不�
 
 | 断点 | 行为 |
 |---|---|
-| ≥1081px | 单栏全宽：步骤1 文件两列、步骤2 映射/日志双卡（1.35 : 1）、步骤3 摘要四列 |
-| ≤1080px | 文件区/摘要区按下方断点折叠；步骤2 保持双卡，日志框内部滚动 |
-| ≤900px | 文件区折单列、步骤2 双卡折单列、摘要两列 |
+| ≥1081px | 单栏全宽：步骤1 文件两列、步骤2 映射/日志 1 : 1 双卡、步骤3 摘要条单行（内容过长时自动换行） |
+| ≤1080px | 文件区保持两列；步骤2 保持 1 : 1 双卡，摘要条自动换行，表格高度下限 200px |
+| ≤900px | 文件区折单列、步骤2 双卡折单列、摘要条与合计金额换行、表格横向滚动 |
 | ≤520px | inspector 字段对照双栏折单列（窗口极端窄时） |
 
 - 表格保持 9 列 `min-width:1080px` 不压缩；窗宽不足时容器横向滚动且前两列 sticky 固定。
@@ -394,15 +411,16 @@ Windows 上 SF Pro 自动回退到 Segoe UI / Microsoft YaHei UI；本项目不�
 3. **Apple 组件语法**：
    - 主按钮 = Action Blue 胶囊；次按钮 = Pearl capsule；文本按钮 = Action Blue 文本链接；
    - 卡片 = 白底 + 1px Hairline + 18px 圆角 + 无阴影；
-   - 分段控件 = Parchment 轨道 + 白色胶囊选中态 + 无投影；
+   - 结果摘要条 = Parchment 分组底 + 指标按钮白底/Hairline 选中态 + 无投影；筛选 chip 同行且可换行；
    - 开关 = 平台系统绿（例外）；输入/下拉 = 8px 圆角 + Hairline + Focus Blue 2px 焦点环。
 4. **字重与字阶**：只用 300/400/600/700；正文字号 14px、辅助/表格 12px、微标签 10px；
-   标题 17/21px；金额/计数 `tabular-nums`。
+   分区/弹层标题 17px、摘要指标数 20px/600、金额/计数 `tabular-nums`。
 5. **圆角只用五档**：5 / 8 / 11 / 18 / 9999；禁止新增中间值。
 6. **阴影**：卡片/按钮/文字无投影；仅 sheet/inspector/toast 用 `--shadow-overlay`；
    禁止装饰渐变。
-7. **不要改变信息架构与功能**：保留现有三步流程、单栏全宽布局（步骤2 映射/日志双卡、无确认队列）、
-   表格列、inspector、sheet、更新横幅与所有 aria/键盘/偏好降级行为。
+7. **不要改变信息架构与功能**：保留现有三步流程、单栏全宽布局（步骤2 映射/日志 1 : 1 双卡、
+   无确认队列、步骤3 摘要条即筛选、行开右侧抽屉）、表格列、inspector、sheet、更新横幅与所有
+   aria/键盘/偏好降级行为。
 8. **提交前验证**：
    - `node scripts/check_contrast.mjs` 全部 ≥4.5:1；
    - `npm run build` 通过；
