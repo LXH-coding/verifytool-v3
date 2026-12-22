@@ -1,7 +1,8 @@
-import React, { useEffect, useRef } from "react";
+import React, { useRef } from "react";
 import { FIELD_KEYS, FIELD_LABEL } from "../types";
 import type { CompareItem } from "../types";
 import { pct } from "../lib";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 import { Icon, MiniBar, SourceTag, StatusBadge } from "./ui";
 
 function PairNote({ method }: { method?: string }) {
@@ -16,13 +17,8 @@ export default function DetailInspector({
   item, onClose,
 }: { item: CompareItem; onClose: () => void }) {
   const closeRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const asideRef = useRef<HTMLElement>(null);
+  useFocusTrap(asideRef, onClose);
 
   const r1 = item.file1;
   const r2 = item.file2;
@@ -33,12 +29,14 @@ export default function DetailInspector({
   const allCols = Array.from(new Set([...cols1, ...cols2]));
 
   return (
-    <div className="inspector-backdrop" onClick={onClose}>
+    <div className="inspector-backdrop" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <aside
+        ref={asideRef}
         className="inspector"
         role="dialog"
         aria-modal="true"
         aria-label="核对明细"
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="inspector-head">
@@ -46,7 +44,7 @@ export default function DetailInspector({
             <StatusBadge status={item.status} />
             <span>文件1 第 {row1} 行{r1?.page ? `（第 ${r1.page} 页）` : ""}</span>
           </div>
-          <button ref={closeRef} type="button" className="btn plain sm" onClick={onClose} autoFocus>
+          <button ref={closeRef} type="button" className="btn plain sm" data-modal-initial-focus onClick={onClose}>
             完成
           </button>
         </div>

@@ -7,14 +7,17 @@ type Props = {
   side: "file1" | "file2";
   files: FileItem[];
   progress?: string;
+  dragging?: boolean;
   onBrowse: () => void;
   onPaste: (e: React.ClipboardEvent) => void;
+  onDropFiles: (files: FileList) => void;
   onRemove: (path: string) => void;
+  onRetry: (path: string) => void;
   onChangeSheet: (path: string, sheet: string) => void;
 };
 
 export default function FileIntake({
-  side, files, progress, onBrowse, onPaste, onRemove, onChangeSheet,
+  side, files, progress, dragging, onBrowse, onPaste, onDropFiles, onRemove, onRetry, onChangeSheet,
 }: Props) {
   const isFile1 = side === "file1";
   const title = isFile1 ? "文件1" : "文件2";
@@ -35,10 +38,11 @@ export default function FileIntake({
 
   return (
     <section
-      className={`intake-card side-${side}`}
+      className={`intake-card side-${side} ${dragging ? "is-dragover" : ""}`}
+      data-drop-side={side}
       tabIndex={0}
       onPaste={onPaste}
-      aria-label={`${title} 文件区（点击后可 Ctrl+V 粘贴截图或文件）`}
+      aria-label={`${title} 文件区（可拖拽文件、点击选择，或聚焦后 Ctrl+V 粘贴截图或文件）`}
     >
       <div className="intake-head">
         <span className="side-tag">{title}</span>
@@ -48,18 +52,22 @@ export default function FileIntake({
         </Button>
       </div>
 
-      <div
+      <button
+        type="button"
         className="intake-drop"
-        role="button"
-        tabIndex={-1}
         onClick={onBrowse}
+        onDragOver={(e) => { e.preventDefault(); }}
+        onDrop={(e) => {
+          e.preventDefault();
+          if (e.dataTransfer?.files?.length) onDropFiles(e.dataTransfer.files);
+        }}
         aria-label={`选择${title}文件`}
       >
         <span className="drop-plus"><Icon name="plus" size={16} /></span>
         <span className="drop-text">
-          <b>点击选择文件</b>，或在卡片内按 <kbd>Ctrl</kbd>+<kbd>V</kbd> 粘贴截图 / 已复制文件
+          <b>{dragging ? "松开以添加文件" : "点击选择文件，或拖拽到此处"}</b>，也可在卡片内按 <kbd>Ctrl</kbd>+<kbd>V</kbd> 粘贴截图 / 已复制文件
         </span>
-      </div>
+      </button>
 
       <div className="chips" aria-live="polite">
         {files.length === 0 && <span className="muted footnote">尚未选择文件</span>}
@@ -71,7 +79,19 @@ export default function FileIntake({
             {typeof f.row_count === "number" && (
               <span className="chip-count">{f.row_count} 条</span>
             )}
-            {f.error && <span className="chip-error" title={f.error}>读取失败</span>}
+            {f.error && (
+              <>
+                <span className="chip-error" title={f.error}>读取失败</span>
+                <button
+                  type="button"
+                  className="chip-retry"
+                  aria-label={`重试读取 ${f.name}`}
+                  onClick={(e) => { e.stopPropagation(); onRetry(f.path); }}
+                >
+                  重试
+                </button>
+              </>
+            )}
             {f.sheets && f.sheets.length > 1 && (
               <select
                 className="chip-sheet"
@@ -110,7 +130,7 @@ export default function FileIntake({
             </span>
             <span className="stat-unit">条记录</span>
             <span className="stat-sep" aria-hidden="true">·</span>
-            <span className="stat-sub">{cols} 列</span>
+            <span className="stat-sub">{cols} 列{files.length > 1 ? "（首份）" : ""}</span>
             {files.length > 1 && <span className="stat-sub">· {files.length} 份</span>}
             {pendingCount > 0 && !loading && (
               <span className="stat-pending">{pendingCount} 个识别中</span>

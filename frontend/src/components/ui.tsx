@@ -108,13 +108,12 @@ export function Segmented<T extends string>({
   ariaLabel?: string;
 }) {
   return (
-    <div className="segmented" role="tablist" aria-label={ariaLabel}>
+    <div className="segmented" role="group" aria-label={ariaLabel}>
       {options.map((o) => (
         <button
           key={o.value}
           type="button"
-          role="tab"
-          aria-selected={value === o.value}
+          aria-pressed={value === o.value}
           className={`seg-btn ${value === o.value ? "is-on" : ""}`}
           onClick={() => onChange(o.value)}
         >

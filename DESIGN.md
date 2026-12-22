@@ -249,14 +249,16 @@ Windows 上 SF Pro 自动回退到 Segoe UI / Microsoft YaHei UI；本项目不�
 
 ### 4.6 表格与数据展示
 
-- 容器：Canvas 底 + 1px Hairline + 圆角 `--radius-md` 11px；保留 9 列 `min-width: 1080px`
-  与内部横向滚动/540px 最大高度。
-- 表头：`--table-head-bg`（Pearl `#fafafc`）、sticky、12px/600、`--label-2`、底部 Hairline。
+- 容器：Canvas 底 + 1px Hairline + 圆角 `--radius-md` 11px；保留 9 列 `min-width: 1080px`、
+  540px 最大高度与窄窗横向滚动；状态列与“文件1 行”前两列在横向滚动时 sticky 左侧固定。
+- 表头：`--table-head-bg`（Pearl `#fafafc`）、sticky、12px/600、`--label-2`、底部 Hairline；
+  数字列表头与单元格统一右对齐（`.num`），表头显示实际映射列名（回退逻辑字段名）。
 - 单元格：12px、padding `8px 10px`、底部 Hairline；行 hover `--fill-3`；
-  金额/计数右对齐并 `tabular-nums`。
+  金额/计数右对齐并 `tabular-nums`；原因列最多 2 行（完整内容放 `title`）。
 - 状态行底色/状态徽章/筛选 chip 继续使用 2.3 语义色；同一状态概念保持同一组 token。
 - 来源标签（`.src-tag`）：10px/600、5px 圆角、来源色 token。
 - 低置信/差异标记：10px/600 微标签，不得使用 500 字重。
+- 表格行采用 roving tabindex：仅当前行可 Tab 聚焦，↑/↓/Home/End 移动，Enter/Space 打开明细。
 
 ### 4.7 Sheet / Inspector / Toast
 
@@ -264,10 +266,24 @@ Windows 上 SF Pro 自动回退到 Segoe UI / Microsoft YaHei UI；本项目不�
   设置分组/行沿用 Apple 设置列表节奏（grouped 灰底 + 白行 + Hairline 分隔 + 44px 行）。
 - Inspector 抽屉：右侧 fixed、左圆角 18px、`--shadow-overlay`、背景 Canvas；
   标题 17/600、字段对照块 1px Hairline + 圆角 11px。
-- Toast：`--color-tile-1` 底 + 白字 + 圆角 11px + `--shadow-overlay`；字号 14px。
-- Update banner：info/ok/diff 语义色底 + 1px 同色系半透明边框，圆角 18px / 11px。
+- Toast：`--color-tile-1` 底 + 白字 + 圆角 11px + `--shadow-overlay`；字号 14px；
+  错误 toast 使用 `--diff-text` 底并以 `role="alert"` 播报。
+- Update banner：info/ok/diff 语义色底 + 1px 同色系半透明边框，圆角 18px / 11px；
+  仅文本区域作 live region，操作按钮不放入 `aria-live`。
+- 模态焦点：SettingsSheet 与 DetailInspector 使用统一焦点陷阱——打开聚焦弹层内首个控件，
+  Tab/Shift+Tab 循环，Escape 关闭，关闭后归还触发元素焦点。
 
-### 4.8 圆角与焦点
+### 4.8 内嵌确认队列与运行日志
+
+- 不再使用独立 300px 右栏；确认队列与运行日志融入三步主区域（单栏全宽）。
+- **确认队列**：位于步骤3 结果卡内、摘要之后；可折叠（有待确认项时默认展开），
+  列表可滚动、点击条目打开 inspector；无待确认项时不显示（摘要区已有待确认计数）。
+- **运行日志**：位于步骤2 映射卡下方的可折叠面板；开始核对时自动展开（可手动收起），
+  日志框自动滚动到底部、长路径 `overflow-wrap:anywhere`、保留最近 40 条显示。
+- 核对进行中在操作区显示可见运行状态条：spinner + 当前阶段/进度文案 + “取消核对”按钮；
+  取消通过 `cancel` RPC 在段/批次边界中止并保留上一次可用结果。
+
+### 4.9 圆角与焦点
 
 - 圆角只允许：`--radius-xs: 5px`、`--radius-sm: 8px`、`--radius-md: 11px`、
   `--radius-lg: 18px`、`--radius-pill/full: 9999px`。
@@ -280,8 +296,8 @@ Windows 上 SF Pro 自动回退到 Segoe UI / Microsoft YaHei UI；本项目不�
 
 - 间距阶梯：`4 / 8 / 12 / 17 / 24 / 32 / 48px`（Apple 基础 8px + 17px 特殊节奏）。
   结构布局优先使用 8/12/17/24/32；4px 用于紧凑控件内部微调。
-- 主布局：`max-width: 1440px`、左右 24px、上下 20/24px；主列 + 300px 右栏、间距 24px；
-  `<=1080px` 折为单列。
+- 主布局：`max-width: 1440px`、左右 24px、上下 17/32px；**单栏全宽**（无独立右栏，
+  确认队列/运行日志按 4.8 内嵌步骤区），步骤间距 24px；默认 1360 窗宽下结果表可完整容纳 9 列。
 - 文件区：两列等宽卡片，间距 12px；`<=900px` 折单列。
 - 工具栏：高度 52px（对齐 Apple sub-nav），左右 24px；品牌标题 17/600、副标题 12px。
 - 卡片 padding：12–17px（桌面紧凑适配）；分组/列间距 12–24px；不用 10/14/15/18/20 等零散值，
@@ -300,10 +316,12 @@ Windows 上 SF Pro 自动回退到 Segoe UI / Microsoft YaHei UI；本项目不�
 | Backdrop blur | `saturate(180%) blur(20px)` + Parchment 80% | sticky 工具栏/浮层条 |
 | Product shadow | `rgba(0,0,0,0.22) 3px 5px 30px` | 仅产品图标/展示图（本工具基本不用） |
 | Overlay shadow | `0 18px 50px rgba(0,0,0,.18), 0 2px 8px rgba(0,0,0,.08)` | 仅 sheet / inspector / toast 模态浮层（桌面模态适配） |
+| Knob shadow | `0 2px 4px rgba(0,0,0,.18), 0 0 0 .5px rgba(0,0,0,.05)` | 仅 `.switch-knob` 平台开关圆钮（平台控件例外） |
 
 **规则**：
 - 卡片、按钮、文字、表格**禁止投影**；层级来自白卡 vs Parchment 与 Hairline。
-- 只有 sheet/inspector/toast 可以使用 `--shadow-overlay`；不得给分段控件选中态加投影。
+- 只有 sheet/inspector/toast 可以使用 `--shadow-overlay`；开关圆钮使用 `--shadow-knob`；
+  不得给分段控件选中态加投影。
 - 禁止装饰性渐变背景；深色 tile 只用于 toast 等小面积浮层。
 
 ---
@@ -330,7 +348,8 @@ Windows 上 SF Pro 自动回退到 Segoe UI / Microsoft YaHei UI；本项目不�
 - 不要在小字上使用 `#7a7a7a` 作为正文色（对比度不足）；正文/辅助用 `--label-2`。
 - 不要把业务语义色当成按钮/链接强调色；Action Blue 才是唯一交互色。
 - 不要引入外部字体/图标库；继续使用系统字体栈与内联 SVG 图标。
-- 不要改变现有布局结构、交互逻辑与数据展示密度来模仿 Apple 营销页的大留白。
+- 不要改变三步流程、表格列、inspector、sheet、更新横幅与现有数据展示密度来模仿 Apple 营销页的大留白；
+  确认队列/运行日志保持内嵌在步骤区，不恢复独立右栏。
 
 ---
 
@@ -340,12 +359,13 @@ Windows 上 SF Pro 自动回退到 Segoe UI / Microsoft YaHei UI；本项目不�
 
 | 断点 | 行为 |
 |---|---|
-| ≥1081px | 主列 + 300px 右栏双栏；文件区两列；摘要四列 |
-| ≤1080px | 主布局折为单列，右栏移到主列下方 |
-| ≤900px | 文件区/摘要区折为两列/单列，隐藏非必要横向空间 |
+| ≥1081px | 单栏全宽：步骤1 文件两列、步骤3 摘要四列；确认队列/日志在步骤区内 |
+| ≤1080px | 文件区/摘要区按下方断点折叠；运行日志与确认队列列表保持可折叠/可滚动 |
+| ≤900px | 文件区折单列、摘要两列 |
+| ≤760px | 确认队列列表折单列 |
 | ≤520px | inspector 字段对照双栏折单列（窗口极端窄时） |
 
-- 表格保持横向滚动，不强行压缩 9 列；`min-width: 1080px` 不变。
+- 表格保持 9 列 `min-width:1080px` 不压缩；窗宽不足时容器横向滚动且前两列 sticky 固定。
 - 动效统一 `--ease-sheet: cubic-bezier(.32,.72,0,1)`；sheet 进入 `scale(.98)+translateY(6px)`，
   inspector 滑入 24px；`prefers-reduced-motion: reduce` 时全部降到 0.01ms。
 - 减少透明度：工具栏回退为纯白无 blur；高对比模式提高 label-2/label-3 与分隔线对比度。
@@ -371,8 +391,8 @@ Windows 上 SF Pro 自动回退到 Segoe UI / Microsoft YaHei UI；本项目不�
 5. **圆角只用五档**：5 / 8 / 11 / 18 / 9999；禁止新增中间值。
 6. **阴影**：卡片/按钮/文字无投影；仅 sheet/inspector/toast 用 `--shadow-overlay`；
    禁止装饰渐变。
-7. **不要改变信息架构与功能**：保留现有三步流程、两栏布局、表格列、inspector、sheet、
-   更新横幅与所有 aria/键盘/偏好降级行为。
+7. **不要改变信息架构与功能**：保留现有三步流程、单栏全宽布局（确认队列/运行日志内嵌）、
+   表格列、inspector、sheet、更新横幅与所有 aria/键盘/偏好降级行为。
 8. **提交前验证**：
    - `node scripts/check_contrast.mjs` 全部 ≥4.5:1；
    - `npm run build` 通过；

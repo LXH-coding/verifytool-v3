@@ -1,6 +1,6 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { FIELD_LABEL, FIELD_KEYS, PROBLEM_STATUSES, SOURCE_LABEL, STATUS_LABEL } from "../types";
-import type { CompareItem, CompareResult, FieldValue } from "../types";
+import type { CompareItem, CompareResult, FieldValue, Mapping } from "../types";
 import { pct } from "../lib";
 import { Icon, Segmented, StatusBadge } from "./ui";
 
@@ -8,6 +8,7 @@ export type ResultTab = "problems" | "ok" | "all";
 
 type Props = {
   result: CompareResult;
+  mapping?: Mapping;
   tab: ResultTab;
   onTab: (t: ResultTab) => void;
   statusFilter: string;
@@ -21,10 +22,11 @@ function FieldCell({
   if (missing) return <span className="cell-missing">未找到</span>;
   if (!fv) return <span className="muted">—</span>;
   const empty = !fv.raw;
+  const tip = `来源 ${SOURCE_LABEL[fv.source] || fv.source} · 置信度 ${pct(fv.confidence)}${fv.notes?.length ? " · " + fv.notes.join("；") : ""}`;
   return (
     <span
       className={`cell-val ${diff ? "is-diff" : ""}`}
-      title={`来源 ${SOURCE_LABEL[fv.source] || fv.source} · 置信度 ${pct(fv.confidence)}${fv.notes?.length ? " · " + fv.notes.join("；") : ""}`}
+      title={`${fv.raw || "（空）"} · ${tip}`}
     >
       {empty ? <span className="muted">（空）</span> : fv.raw}
       {diff && <span className="diff-flag" aria-label="不一致">≠</span>}
@@ -34,7 +36,7 @@ function FieldCell({
 }
 
 export default function ResultView({
-  result, tab, onTab, statusFilter, onStatusFilter, onPick,
+  result, mapping, tab, onTab, statusFilter, onStatusFilter, onPick,
 }: Props) {
   const items = result.items || [];
   const s = result.summary || {};
@@ -49,6 +51,13 @@ export default function ResultView({
   const file2Only = s.file2_only ?? 0;
   const notes: { level: string; text: string }[] = result.diagnostics?.sanity_notes || [];
 
+  const pendingItems = useMemo(
+    () => items.filter((i) => i.status === "pending"),
+    [items],
+  );
+  const [queueOpen, setQueueOpen] = useState(true);
+  useEffect(() => { setQueueOpen(true); }, [result]);
+
   const statusCounts: Record<string, number> = { diff, pending, suspect, unmatched };
 
   const filtered = useMemo(() => {
@@ -61,6 +70,29 @@ export default function ResultView({
     }
     return list;
   }, [items, tab, statusFilter]);
+
+  const [activeRow, setActiveRow] = useState(0);
+  const tbodyRef = useRef<HTMLTableSectionElement>(null);
+  useEffect(() => {
+    if (activeRow >= filtered.length) {
+      setActiveRow(Math.max(0, filtered.length - 1));
+    }
+  }, [filtered.length, activeRow]);
+  const focusRow = (idx: number) => {
+    if (!filtered.length) return;
+    const next = Math.max(0, Math.min(filtered.length - 1, idx));
+    setActiveRow(next);
+    const rows = tbodyRef.current?.querySelectorAll<HTMLTableRowElement>("tr");
+    rows?.[next]?.focus();
+  };
+
+  const file1FieldMap = (result.meta?.file1?.field_map || {}) as Record<string, string | null | undefined>;
+  const file2FieldMap = (result.meta?.file2?.field_map || {}) as Record<string, string | null | undefined>;
+  const colLabel = (side: 1 | 2, field: "name" | "account" | "amount") => {
+    const idx = side === 1 ? 0 : 1;
+    const map = side === 1 ? file1FieldMap : file2FieldMap;
+    return mapping?.[field]?.[idx] || map[field] || FIELD_LABEL[field];
+  };
 
   const tabOptions: { value: ResultTab; label: string; count: number }[] = [
     { value: "problems", label: "对不上", count: problemCount },
@@ -120,6 +152,45 @@ export default function ResultView({
         </span>
       </div>
 
+      {pendingItems.length > 0 && (
+        <div className={`pending-queue ${queueOpen ? "is-open" : ""}`}>
+          <button
+            type="button"
+            className="pending-queue-toggle"
+            aria-expanded={queueOpen}
+            onClick={() => setQueueOpen((v) => !v)}
+          >
+            <span className="rail-title">
+              确认队列
+              <span className="queue-count">{pendingItems.length}</span>
+            </span>
+            <Icon name="chevron-down" size={14} className="chev" />
+          </button>
+          {queueOpen && (
+            <div className="pending-queue-list">
+              {pendingItems.map((it, idx) => (
+                <button
+                  type="button"
+                  key={idx}
+                  className="queue-item"
+                  onClick={() => onPick(it)}
+                >
+                  <span className="q-name">
+                    {it.file1?.fields?.name?.raw || it.file1?.fields?.account?.raw || "（无名）"}
+                    {it.file1?.row_no != null && <span className="q-row">第 {it.file1.row_no} 行</span>}
+                  </span>
+                  <span className="q-meta">
+                    低置信字段：{Object.keys(it.diff_fields || {})
+                      .filter((f) => it.diff_fields[f]?.low_confidence)
+                      .map((f) => FIELD_LABEL[f] || f).join("、") || "—"}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="result-toolbar">
         <Segmented
           ariaLabel="核对结果分类"
@@ -160,20 +231,29 @@ export default function ResultView({
       ) : (
         <div className="table-wrap">
           <table className="result-table">
+            <caption className="sr-only">核对结果明细表（文件1 共 {total} 条）</caption>
             <thead>
               <tr>
-                <th>状态</th>
-                <th>文件1 行</th>
-                <th>文件1 · {FIELD_LABEL.name}</th>
-                <th>文件2 · {FIELD_LABEL.name}</th>
-                <th>文件1 · {FIELD_LABEL.account}</th>
-                <th>文件2 · {FIELD_LABEL.account}</th>
-                <th className="num">文件1 · {FIELD_LABEL.amount}</th>
-                <th className="num">文件2 · {FIELD_LABEL.amount}</th>
-                <th>原因</th>
+                <th scope="col">状态</th>
+                <th scope="col" className="num">文件1 行</th>
+                <th scope="col">文件1 · {colLabel(1, "name")}</th>
+                <th scope="col">文件2 · {colLabel(2, "name")}</th>
+                <th scope="col">文件1 · {colLabel(1, "account")}</th>
+                <th scope="col">文件2 · {colLabel(2, "account")}</th>
+                <th scope="col" className="num">文件1 · {colLabel(1, "amount")}</th>
+                <th scope="col" className="num">文件2 · {colLabel(2, "amount")}</th>
+                <th scope="col">原因</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody
+              ref={tbodyRef}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown") { e.preventDefault(); focusRow(activeRow + 1); }
+                else if (e.key === "ArrowUp") { e.preventDefault(); focusRow(activeRow - 1); }
+                else if (e.key === "Home") { e.preventDefault(); focusRow(0); }
+                else if (e.key === "End") { e.preventDefault(); focusRow(filtered.length - 1); }
+              }}
+            >
               {filtered.map((it, i) => {
                 const r1 = it.file1;
                 const r2 = it.file2;
@@ -183,15 +263,15 @@ export default function ResultView({
                   <tr
                     key={i}
                     className={`row-${it.status}`}
-                    tabIndex={0}
+                    tabIndex={i === activeRow ? 0 : -1}
                     onClick={() => onPick(it)}
+                    onFocus={() => setActiveRow(i)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
                         onPick(it);
                       }
                     }}
-                    aria-label={`查看文件1 第 ${rowNo} 行明细`}
                   >
                     <td><StatusBadge status={it.status} /></td>
                     <td className="num">{rowNo}</td>
@@ -231,7 +311,9 @@ export default function ResultView({
                         low={!!it.diff_fields?.amount?.low_confidence} missing={noFile2}
                       />
                     </td>
-                    <td className="reason">{it.reason || <span className="muted">—</span>}</td>
+                    <td className="reason" title={it.reason || ""}>
+                      {it.reason || <span className="muted">—</span>}
+                    </td>
                   </tr>
                 );
               })}
