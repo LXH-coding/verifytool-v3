@@ -11,7 +11,7 @@ v3 以**本地 OCR 主解析**（RapidOCR PP-OCRv6 + OpenCV 版面几何）为�
 
 ## 功能
 
-- **Apple 风格浅色界面**：遵循项目根 [DESIGN.md](DESIGN.md) 的 Apple token（Action Blue `#0066cc` 唯一交互强调色、Parchment `#f5f5f7` 分组底、1px Hairline、卡片/按钮无投影、圆角 5/8/11/18/9999）；分组卡片、分段控件、原生开关、sheet 设置面板、明细 inspector；配色经 WCAG 对比度脚本验证（37/37 组 ≥ 4.5:1）
+- **Apple 风格浅色界面**：遵循项目根 [DESIGN.md](DESIGN.md) 的 Apple token（Action Blue `#0066cc` 唯一交互强调色、Parchment `#f5f5f7` 分组底、1px Hairline、卡片/按钮无投影、圆角 5/8/11/18/9999）；紧凑三步主流程（字段映射/运行日志 1:1 双卡、结果摘要条即筛选、表格行点击打开右侧明细抽屉）、原生开关、sheet 设置面板；配色经 WCAG 对比度脚本验证（37/37 组 ≥ 4.5:1）
 - 两侧支持：表格（`.xlsx/.xlsm/.xls/.csv`）、PDF（文本层/扫描件）、图片（`.png/.jpg/.bmp/.tif`）；同侧可多选多份自动合并
 - **文档解析流水线（纯本地）**：
   - Excel/CSV：规则抽取（`source=rule`）；
@@ -119,8 +119,8 @@ npm run tauri:dev
 # 仅用户级 NSIS 安装包（安装到 %LOCALAPPDATA%\通用核对工具，无需管理员）
 D:\python.exe -X utf8 scripts\build_sidecar.py        # PyInstaller onedir（含本地 OCR 模型与依赖，约 350MB）
 D:\python.exe -X utf8 scripts\build_release.py --notes "更新说明"
-#   → sidecar + 前端 + tauri build(nsis) + SHA256SUMS + ed25519 签名 latest.json，产物在 release/v3.0.2/
-D:\python.exe -X utf8 scripts\publish_release.py --version 3.0.2   # gh 发布到私有仓库 LXH-coding/verifytool-v3
+#   → sidecar + 前端 + tauri build(nsis) + SHA256SUMS + ed25519 签名 latest.json，产物在 release/v3.1.0/
+D:\python.exe -X utf8 scripts\publish_release.py --version 3.1.0   # gh 发布到私有仓库 LXH-coding/verifytool-v3
 D:\python.exe -X utf8 scripts\verify_package.py                   # 校验发布产物/静默安装/签名/OCR 依赖与 sidecar 冒烟
 node scripts\check_webview.mjs                                    # 真机 WebView2 CDP 验证
 ```

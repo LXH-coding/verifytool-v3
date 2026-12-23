@@ -64,7 +64,7 @@ export default function App() {
     hotkey_enabled: true, hotkey: "Alt+Space", confidence_low: 0.8, record_key: "account",
     update: { auto_check: true, mode: "confirm" }, last_update_check: 0,
   });
-  const [info, setInfo] = useState({ name: "通用核对工具", version: "3.0.2" });
+  const [info, setInfo] = useState({ name: "通用核对工具", version: "3.1.0" });
   const [update, setUpdate] = useState<UpdateSnapshot | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
