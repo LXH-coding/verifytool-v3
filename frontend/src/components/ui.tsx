@@ -99,33 +99,6 @@ export function Button({
   );
 }
 
-export function Segmented<T extends string>({
-  options, value, onChange, ariaLabel,
-}: {
-  options: { value: T; label: string; count?: number }[];
-  value: T;
-  onChange: (v: T) => void;
-  ariaLabel?: string;
-}) {
-  return (
-    <div className="segmented" role="tablist" aria-label={ariaLabel}>
-      {options.map((o) => (
-        <button
-          key={o.value}
-          type="button"
-          role="tab"
-          aria-selected={value === o.value}
-          className={`seg-btn ${value === o.value ? "is-on" : ""}`}
-          onClick={() => onChange(o.value)}
-        >
-          {o.label}
-          {typeof o.count === "number" && <span className="seg-count">{o.count}</span>}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 export function Switch({
   checked, onChange, label, disabled,
 }: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import {
   appInfo, clipboardRead, extractHeaders, getSettings, inferMapping,
@@ -7,39 +7,33 @@ import {
   updateStatus,
 } from "./api";
 import type {
-  AppSettings, CompareItem, CompareResult, FileItem, InferredMapping, MapSlotMeta,
-  Mapping, SheetInfo, UpdateSnapshot,
+  AppSettings, CompareItem, CompareResult, FileItem, Mapping, SheetInfo, UpdateSnapshot,
 } from "./types";
-import { FIELD_KEYS, FIELD_LABEL, MAP_SOURCE_LABEL, SOURCE_LABEL } from "./types";
-import { baseName, emptyMapping, errText, fmtTime, isEmptyMapping, kindOf, pct } from "./lib";
+import { FIELD_KEYS, FIELD_LABEL, SOURCE_LABEL } from "./types";
+import { baseName, emptyMapping, errText, fmtTime, kindOf } from "./lib";
 import FileIntake from "./components/FileIntake";
 import ResultView, { type ResultTab } from "./components/ResultView";
 import DetailInspector from "./components/DetailInspector";
 import SettingsSheet from "./components/SettingsSheet";
 import UpdateBanner from "./components/UpdateBanner";
-import { Button, Icon } from "./components/ui";
-
-const emptyMeta = (): MapSlotMeta[][] =>
-  FIELD_KEYS.map(() => [
-    { source: "none", confidence: 0, evidence: "" },
-    { source: "none", confidence: 0, evidence: "" },
-  ]);
+import { Button, Icon, Spinner } from "./components/ui";
 
 const emptyManual = (): boolean[][] => FIELD_KEYS.map(() => [false, false]);
 
-function metaFromInference(inf: InferredMapping): MapSlotMeta[][] {
-  return FIELD_KEYS.map((f) => (["file1", "file2"] as const).map((side) => ({
-    source: inf.sources?.[side]?.[f] || (inf[side]?.[f] ? "auto" : "none"),
-    confidence: inf.confidence?.[side]?.[f] ?? 0,
-    evidence: inf.evidence?.[side]?.[f] || "",
-  })));
+function headersOf(items: FileItem[]): string[] {
+  const first = items[0];
+  if (!first) return [];
+  if (first.sheet && first.sheets) {
+    const sh = first.sheets.find((s) => s.name === first.sheet);
+    if (sh) return sh.headers || [];
+  }
+  return first.columns || [];
 }
 
 export default function App() {
   const [files1, setFiles1] = useState<FileItem[]>([]);
   const [files2, setFiles2] = useState<FileItem[]>([]);
   const [mapping, setMapping] = useState<Mapping>(emptyMapping());
-  const [mapMeta, setMapMeta] = useState<MapSlotMeta[][]>(emptyMeta);
   const [manual, setManual] = useState<boolean[][]>(emptyManual);
   const manualRef = useRef(manual);
   const mappingRef = useRef(mapping);
@@ -51,9 +45,16 @@ export default function App() {
 
   const [result, setResult] = useState<CompareResult | null>(null);
   const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState("请选择文件1（明细表）与文件2（基准侧）");
-  const [progress, setProgress] = useState("");
+  const [cancelling, setCancelling] = useState(false);
+  const cancelledRef = useRef(false);
+  const runIdRef = useRef(0);
+  const [status, setStatus] = useState("请选择文件1 与文件2");
+  const [fileProgress, setFileProgress] = useState("");
+  const [runProgress, setRunProgress] = useState("");
+  const [draggingSide, setDraggingSide] = useState<"file1" | "file2" | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
+  const logBoxRef = useRef<HTMLDivElement>(null);
+  const resultsRef = useRef<HTMLElement>(null);
   const [tab, setTab] = useState<ResultTab>("problems");
   const [statusFilter, setStatusFilter] = useState("all");
   const [detail, setDetail] = useState<CompareItem | null>(null);
@@ -67,16 +68,33 @@ export default function App() {
   const [update, setUpdate] = useState<UpdateSnapshot | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [toastError, setToastError] = useState(false);
   const toastTimer = useRef<number | null>(null);
 
   const pushLog = useCallback((msg: string) => {
     setLogs((prev) => [...prev.slice(-80), `${new Date().toLocaleTimeString()}  ${msg}`]);
   }, []);
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, isError = false) => {
     setToast(msg);
+    setToastError(isError);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(null), 4200);
   }, []);
+
+  useEffect(() => {
+    if (!logBoxRef.current) return;
+    logBoxRef.current.scrollTop = logBoxRef.current.scrollHeight;
+  }, [logs]);
+
+  useEffect(() => {
+    if (!result) return;
+    const reduce = typeof window !== "undefined"
+      && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    const timer = window.setTimeout(() => {
+      resultsRef.current?.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [result]);
 
   // 初始化：版本、设置、sidecar 事件、更新事件
   useEffect(() => {
@@ -94,7 +112,8 @@ export default function App() {
       }
       const msg = payload?.message ?? (payload ? JSON.stringify(payload) : "");
       if (!msg) return;
-      setProgress(msg);
+      if (payload?.scope === "compare") setRunProgress(msg);
+      else if (payload?.scope === "inspect") setFileProgress(msg);
       pushLog(msg);
     }).then((u) => { if (cancelled) u?.(); else unlisten = u; });
     onUpdateProgress((p) => {
@@ -137,11 +156,11 @@ export default function App() {
         showToast(`发现新版本 v${snap.release.version}`);
         pushLog(`检查更新：发现新版本 v${snap.release.version}`);
       } else if (snap.status === "error") {
-        showToast(`检查更新失败：${snap.error || "未知错误"}`);
+        showToast(`检查更新失败：${snap.error || "未知错误"}`, true);
         pushLog(`检查更新失败：${snap.error || "未知错误"}`);
       }
     } catch (e) {
-      showToast(`检查更新失败：${errText(e)}`);
+      showToast(`检查更新失败：${errText(e)}`, true);
       pushLog(`检查更新失败：${errText(e)}`);
     } finally {
       setUpdateChecking(false);
@@ -159,12 +178,15 @@ export default function App() {
       }
     } catch (e) {
       setUpdate(await updateStatus().catch(() => null));
-      showToast(`下载更新失败：${errText(e)}`);
+      showToast(`下载更新失败：${errText(e)}`, true);
       pushLog(`下载更新失败：${errText(e)}`);
     }
   }, [pushLog, showToast]);
 
   const handleInstallUpdate = useCallback(async (mode: "restart" | "on_exit" | "cancel") => {
+    if (mode === "restart" && !window.confirm(
+      "立即重启安装将退出程序；进行中的核对或未保存的修改会丢失。确认继续？",
+    )) return;
     try {
       const snap = await updateInstall(mode);
       setUpdate(snap);
@@ -178,7 +200,7 @@ export default function App() {
         pushLog("正在退出并安装更新…");
       }
     } catch (e) {
-      showToast(`安装更新失败：${errText(e)}`);
+      showToast(`安装更新失败：${errText(e)}`, true);
       pushLog(`安装更新失败：${errText(e)}`);
     }
   }, [pushLog, showToast]);
@@ -188,40 +210,107 @@ export default function App() {
     setDetail(null);
     setTab("problems");
     setStatusFilter("all");
-    setProgress("");
-    setLogs([]);
+    setRunProgress("");
   }, []);
 
-  const firstHeaders = (items: FileItem[]): string[] => {
-    const first = items[0];
-    if (!first) return [];
-    if (first.sheet && first.sheets) {
-      const sh = first.sheets.find((s) => s.name === first.sheet);
-      if (sh) return sh.headers || [];
-    }
-    return first.columns || [];
-  };
+  const firstHeaders = headersOf;
 
-  // 以表头字段映射为起点（自动推断结果会随后覆盖）；文件/工作表变化时重置手动标记
+  // 以表头字段映射为起点；文件/工作表变化时仅保留仍有效的手工映射
   const applyAutoBaseMapping = useCallback((f1: FileItem[], f2: FileItem[]) => {
-    const m: Mapping = emptyMapping();
-    const pick = (items: FileItem[], idx: 0 | 1) => {
+    const prevM = mappingRef.current;
+    const prevMan = manualRef.current;
+    const nextM: Mapping = emptyMapping();
+    const nextMan = emptyManual();
+    const sides: [FileItem[], 0 | 1][] = [[f1, 0], [f2, 1]];
+    for (const [items, si] of sides) {
       const first = items[0];
-      if (!first) return;
-      const fc = first.sheet && first.sheets
-        ? (first.sheets.find((s) => s.name === first.sheet)?.field_col ?? first.field_col)
-        : first.field_col;
-      for (const k of FIELD_KEYS) m[k][idx] = (fc?.[k] ?? null) as any;
-    };
-    pick(f1, 0);
-    pick(f2, 1);
-    mappingRef.current = m;
-    setMapping(m);
-    setMapMeta(emptyMeta());
-    const cleared = emptyManual();
-    manualRef.current = cleared;
-    setManual(cleared);
+      const cols = headersOf(items);
+      const fc = first
+        ? (first.sheet && first.sheets
+          ? (first.sheets.find((s) => s.name === first.sheet)?.field_col ?? first.field_col)
+          : first.field_col)
+        : {};
+      FIELD_KEYS.forEach((k, fi) => {
+        const manualVal = prevM[k][si];
+        const keepManual = !!first && !!prevMan[fi]?.[si]
+          && (manualVal === null || cols.includes(manualVal || ""));
+        if (keepManual) {
+          nextM[k][si] = manualVal as any;
+          nextMan[fi][si] = true;
+        } else {
+          nextM[k][si] = (fc?.[k] ?? null) as any;
+        }
+      });
+    }
+    mappingRef.current = nextM;
+    setMapping(nextM);
+    manualRef.current = nextMan;
+    setManual(nextMan);
   }, []);
+
+  const loadOneFile = useCallback(async (
+    it: FileItem,
+    onPatch: (patch: Partial<FileItem>) => void,
+  ): Promise<FileItem> => {
+    if (it.kind !== "table") {
+      onPatch({ loading: false, counting: true, error: undefined });
+      const insp = await inspectFile(it.path);
+      const loaded: FileItem = {
+        ...it,
+        kind: insp.kind || it.kind,
+        columns: insp.columns || [],
+        field_col: insp.field_col || {},
+        row_count: insp.row_count,
+        pages: insp.pages,
+        source: insp.source,
+        loading: false,
+        counting: false,
+        error: undefined,
+      };
+      const srcLabel = SOURCE_LABEL[insp.source] || insp.source;
+      pushLog(`已识别：${loaded.name}（${insp.row_count} 条记录，${insp.pages || 1} 页，来源 ${srcLabel}）`);
+      return loaded;
+    }
+    const h = await extractHeaders(it.path);
+    const sheets: SheetInfo[] | undefined = h.sheets && h.sheets.length ? h.sheets : undefined;
+    const first = sheets?.[0];
+    let loaded: FileItem = {
+      ...it,
+      kind: h.kind || it.kind,
+      sheets,
+      columns: first ? first.headers : h.columns,
+      field_col: first ? first.field_col : h.field_col,
+      sheet: sheets ? sheets[0]?.name : undefined,
+      row_count: h.row_count ?? first?.row_count ?? null,
+      loading: false,
+      counting: h.kind !== "table" && h.row_count == null,
+      error: undefined,
+    };
+    if (loaded.counting) {
+      try {
+        const insp = await inspectFile(loaded.path, loaded.sheet);
+        loaded = {
+          ...loaded,
+          row_count: insp.row_count,
+          counting: false,
+          columns: (loaded.columns && loaded.columns.length) ? loaded.columns : insp.columns,
+          field_col: loaded.field_col ?? insp.field_col,
+          pages: insp.pages,
+          source: insp.source,
+        };
+        const srcLabel = SOURCE_LABEL[insp.source] || insp.source;
+        pushLog(`已识别：${loaded.name}（${insp.row_count} 条记录，${insp.pages || 1} 页，来源 ${srcLabel}）`);
+      } catch (e) {
+        const msg = errText(e);
+        loaded = { ...loaded, counting: false, error: msg };
+        pushLog(`识别失败：${loaded.name}（${msg}）`);
+        showToast(`识别失败：${loaded.name}：${msg}`, true);
+      }
+    } else {
+      pushLog(`已读取：${loaded.name}（${(loaded.columns || []).length} 列${typeof loaded.row_count === "number" ? `，${loaded.row_count} 条` : ""}）`);
+    }
+    return loaded;
+  }, [pushLog, showToast]);
 
   const addFiles = useCallback(async (side: "file1" | "file2", paths: string[], append: boolean) => {
     if (!paths.length) return;
@@ -241,98 +330,106 @@ export default function App() {
     setSide(items);
     resetResult();
     applyAutoBaseMapping(side === "file1" ? items : other, side === "file2" ? items : other);
-    setStatus(`${side === "file1" ? "文件1" : "文件2"} 已选择 ${items.length} 个文件，可继续粘贴或调整映射后点「开始核对」`);
+    setStatus(`${side === "file1" ? "文件1" : "文件2"} 已选择 ${items.length} 个文件`);
 
-    setProgress("");
+    setFileProgress("");
     for (const it of fresh) {
-      let loaded: FileItem;
+      const patch = (p: Partial<FileItem>) => {
+        items = items.map((x) => (x.path === it.path ? { ...x, ...p } : x));
+        setSide(items);
+      };
       try {
-        if (it.kind !== "table") {
-          // PDF/图片：直接进入本地 OCR 主解析（风险页/歧义字段由本地质量守卫降级待确认），由 inspect 返回列定义与条数
-          items = items.map((x) => (x.path === it.path ? { ...x, loading: false, counting: true } : x));
-          setSide(items);
-          const insp = await inspectFile(it.path);
-          loaded = {
-            ...it,
-            kind: insp.kind || it.kind,
-            columns: insp.columns || [],
-            field_col: insp.field_col || {},
-            row_count: insp.row_count,
-            pages: insp.pages,
-            source: insp.source,
-            loading: false,
-            counting: false,
-          };
-          items = items.map((x) => (x.path === loaded.path ? loaded : x));
-          setSide(items);
-          {
-            const srcLabel = SOURCE_LABEL[insp.source] || insp.source;
-            pushLog(`已识别：${loaded.name}（${insp.row_count} 条记录，${insp.pages || 1} 页，来源 ${srcLabel}）`);
-          }
-          continue;
-        }
-        const h = await extractHeaders(it.path);
-        const sheets: SheetInfo[] | undefined = h.sheets && h.sheets.length ? h.sheets : undefined;
-        const first = sheets?.[0];
-        loaded = {
-          ...it,
-          kind: h.kind || it.kind,
-          sheets,
-          columns: first ? first.headers : h.columns,
-          field_col: first ? first.field_col : h.field_col,
-          sheet: sheets ? sheets[0]?.name : undefined,
-          row_count: h.row_count ?? first?.row_count ?? null,
-          loading: false,
-          counting: h.kind !== "table" && h.row_count == null,
-        };
+        const loaded = await loadOneFile(it, patch);
+        items = items.map((x) => (x.path === loaded.path ? loaded : x));
+        setSide(items);
       } catch (e) {
-        loaded = { ...it, loading: false, counting: false, error: errText(e) };
-      }
-      items = items.map((x) => (x.path === loaded.path ? loaded : x));
-      setSide(items);
-      if (loaded.error) {
-        pushLog(`读取文件失败：${loaded.name}（${loaded.error}）`);
-        showToast(`读取文件失败：${loaded.name}：${loaded.error}`);
-        continue;
-      }
-      pushLog(`已读取：${loaded.name}（${(loaded.columns || []).length} 列${typeof loaded.row_count === "number" ? `，${loaded.row_count} 条` : ""}）`);
-
-      if (loaded.counting) {
-        try {
-          const insp = await inspectFile(loaded.path, loaded.sheet);
-          items = items.map((x) => (x.path === loaded.path ? {
-            ...x,
-            row_count: insp.row_count,
-            counting: false,
-            columns: (x.columns && x.columns.length) ? x.columns : insp.columns,
-            field_col: x.field_col ?? insp.field_col,
-            pages: insp.pages,
-            source: insp.source,
-          } : x));
-          setSide(items);
-          {
-            const srcLabel = SOURCE_LABEL[insp.source] || insp.source;
-            pushLog(`已识别：${loaded.name}（${insp.row_count} 条记录，${insp.pages || 1} 页，来源 ${srcLabel}）`);
-          }
-        } catch (e) {
-          const msg = errText(e);
-          items = items.map((x) => (x.path === loaded.path ? { ...x, counting: false, error: msg } : x));
-          setSide(items);
-          pushLog(`识别失败：${loaded.name}（${msg}）`);
-          showToast(`识别失败：${loaded.name}：${msg}`);
-        }
+        const msg = errText(e);
+        patch({ loading: false, counting: false, error: msg });
+        pushLog(`读取文件失败：${it.name}（${msg}）`);
+        showToast(`读取文件失败：${it.name}：${msg}`, true);
       }
     }
-    setProgress("");
+    setFileProgress("");
     applyAutoBaseMapping(side === "file1" ? items : other, side === "file2" ? items : other);
-  }, [files1, files2, applyAutoBaseMapping, pushLog, resetResult, showToast]);
+  }, [files1, files2, applyAutoBaseMapping, pushLog, resetResult, showToast, loadOneFile]);
+
+  const retryFile = useCallback(async (side: "file1" | "file2", path: string) => {
+    const cur = side === "file1" ? files1 : files2;
+    const item = cur.find((f) => f.path === path);
+    if (!item) return;
+    const update = (patch: Partial<FileItem>) => {
+      const setter = side === "file1" ? setFiles1 : setFiles2;
+      setter((arr) => arr.map((x) => (x.path === path ? { ...x, ...patch } : x)));
+    };
+    update({ loading: true, counting: false, error: undefined });
+    try {
+      const loaded = await loadOneFile({ ...item, loading: true, counting: false, error: undefined }, update);
+      update(loaded);
+      resetResult();
+    } catch (e) {
+      const msg = errText(e);
+      update({ loading: false, counting: false, error: msg });
+      pushLog(`读取文件失败：${item.name}（${msg}）`);
+      showToast(`读取文件失败：${item.name}：${msg}`, true);
+    }
+  }, [files1, files2, loadOneFile, pushLog, resetResult, showToast]);
+
+  const handleDropFiles = (side: "file1" | "file2") => (files: FileList) => {
+    const paths = Array.from(files).map((f) => {
+      const p = (f as File & { path?: string }).path;
+      return p || f.name;
+    }).filter(Boolean);
+    if (paths.length) void addFiles(side, paths, true);
+  };
+
+  // Tauri 原生文件拖拽：按落点定位文件1/文件2卡片
+  useEffect(() => {
+    if (!isTauri) return;
+    let unlisten: UnlistenFn | null = null;
+    let dead = false;
+    (async () => {
+      try {
+        const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+        const un = await getCurrentWebview().onDragDropEvent((event) => {
+          const p = event.payload;
+          if (p.type === "leave") {
+            setDraggingSide(null);
+            return;
+          }
+          const dpr = window.devicePixelRatio || 1;
+          const el = document.elementFromPoint(p.position.x / dpr, p.position.y / dpr) as HTMLElement | null;
+          const sideEl = el?.closest<HTMLElement>("[data-drop-side]");
+          const side = sideEl?.dataset.dropSide as "file1" | "file2" | undefined;
+          if (p.type === "enter" || p.type === "over") {
+            setDraggingSide(side ?? null);
+            return;
+          }
+          if (p.type === "drop") {
+            setDraggingSide(null);
+            if (side) {
+              void addFiles(side, p.paths || [], true);
+            } else if ((p.paths || []).length) {
+              showToast("请将文件拖到文件1或文件2卡片内", true);
+            }
+          }
+        });
+        if (dead) un();
+        else unlisten = un;
+      } catch {
+        /* 非 Tauri 环境或权限不可用：保留点击/粘贴路径 */
+      }
+    })();
+    return () => { dead = true; unlisten?.(); };
+  }, [addFiles, showToast]);
 
   const browse = async (side: "file1" | "file2") => {
     try {
       const paths = await pickFiles(side);
       if (paths && paths.length) await addFiles(side, paths, false);
     } catch (e) {
-      showToast(`打开文件对话框失败：${errText(e)}`);
+      const msg = errText(e);
+      pushLog(`打开文件对话框失败：${msg}`);
+      showToast(`打开文件对话框失败：${msg}`, true);
     }
   };
 
@@ -355,9 +452,9 @@ export default function App() {
           return;
         }
       }
-      showToast("剪贴板里没有图片或文件（先截图或复制文件，再在文件框内 Ctrl+V）");
+      showToast("剪贴板里没有图片或文件（先截图或复制文件，再在文件框内 Ctrl+V）", true);
     } catch (err) {
-      showToast(`粘贴失败：${errText(err)}`);
+      showToast(`粘贴失败：${errText(err)}`, true);
     }
   };
 
@@ -370,7 +467,7 @@ export default function App() {
     applyAutoBaseMapping(side === "file1" ? next : other, side === "file2" ? next : other);
     setStatus(next.length
       ? `${side === "file1" ? "文件1" : "文件2"} 剩余 ${next.length} 个文件`
-      : "请选择文件1（明细表）与文件2（基准侧）");
+      : "请选择文件1 与文件2");
   };
 
   const changeSheet = (side: "file1" | "file2", path: string, sheetName: string) => {
@@ -414,8 +511,6 @@ export default function App() {
           file1_sheets, file2_sheets,
         });
         if (token !== inferToken.current) return;
-        const meta = metaFromInference(inf);
-        setMapMeta(meta);
         const man = manualRef.current;
         const prev = mappingRef.current;
         const next: Mapping = { ...prev };
@@ -434,8 +529,12 @@ export default function App() {
         const desc = (side: "file1" | "file2") =>
           FIELD_KEYS.map((f) => `${FIELD_LABEL[f]}=${inf[side]?.[f] ?? "未匹配"}`).join("，");
         pushLog(`自动识别字段映射完成：文件1（${desc("file1")}）/ 文件2（${desc("file2")}）`);
+        setStatus("字段映射已自动识别，可开始核对");
       } catch (e) {
-        if (token === inferToken.current) pushLog(`自动识别字段映射失败：${errText(e)}`);
+        if (token === inferToken.current) {
+          pushLog(`自动识别字段映射失败：${errText(e)}`);
+          setStatus("自动识别字段映射失败，请手动选择列");
+        }
       } finally {
         if (token === inferToken.current) setInferring(false);
       }
@@ -457,57 +556,80 @@ export default function App() {
     man[fi][sideIdx] = true;
     manualRef.current = man;
     setManual(man);
-    setMapMeta((m) => m.map((row, i) => row.map((cell, j) => (
-      i === fi && j === sideIdx
-        ? { source: "manual", confidence: 1, evidence: col ? `手动选择「${col}」` : "未映射" }
-        : cell
-    ))));
     setResult(null);
     setDetail(null);
   };
 
   const reInfer = () => {
+    if (manualRef.current.some((row) => row.some(Boolean))
+        && !window.confirm("重新自动识别将覆盖手工选择的字段映射，确认继续？")) {
+      return;
+    }
     const cleared = emptyManual();
     manualRef.current = cleared;
     setManual(cleared);
-    setMapMeta(emptyMeta());
     setInferNonce((n) => n + 1);
+  };
+
+  const handleCancelCheck = async () => {
+    if (!busy || cancelling) return;
+    setCancelling(true);
+    cancelledRef.current = true;
+    try {
+      await rpc("cancel", {}, 5000);
+    } catch (e) {
+      const msg = errText(e);
+      pushLog(`取消请求失败：${msg}`);
+      showToast(`取消请求失败：${msg}`, true);
+    }
   };
 
   const startCheck = async () => {
     if (!files1.length || !files2.length) {
-      showToast("请先选择文件1 与文件2");
+      showToast("请先选择文件1 与文件2", true);
       return;
     }
     if (files1.some((f) => f.loading || f.counting) || files2.some((f) => f.loading || f.counting)) {
-      showToast("文件还在读取或识别中，请稍候");
+      showToast("文件还在读取或识别中，请稍候", true);
       return;
     }
     if (files1.some((f) => f.error) || files2.some((f) => f.error)) {
-      showToast("有文件读取失败，请先移除失败的文件再核对");
+      showToast("有文件读取失败，请先移除失败的文件再核对", true);
       return;
     }
-    if (isEmptyMapping(mapping)) {
-      showToast("文件1 的三个字段都未映射——请先在「字段映射」里选择列，没有比对依据的结果不可信");
+    const missingSide = (si: 0 | 1) => FIELD_KEYS
+      .filter((k) => !mapping[k][si])
+      .map((k) => FIELD_LABEL[k]);
+    const miss1 = missingSide(0);
+    const miss2 = missingSide(1);
+    if (miss1.length || miss2.length) {
+      const parts: string[] = [];
+      if (miss1.length) parts.push(`文件1 缺少字段映射：${miss1.join("、")}`);
+      if (miss2.length) parts.push(`文件2 缺少字段映射：${miss2.join("、")}`);
+      showToast(`${parts.join("；")}——请先在「字段映射」里选择列`, true);
       return;
     }
+    const runId = ++runIdRef.current;
+    cancelledRef.current = false;
     setBusy(true);
-    setResult(null);
-    setDetail(null);
-    setTab("problems");
-    setStatusFilter("all");
-    setProgress("");
-    setLogs([]);
+    setCancelling(false);
+    setRunProgress("");
     setStatus("正在核对…");
     try {
       const file1_sheets: Record<string, string> = {};
       const file2_sheets: Record<string, string> = {};
       files1.forEach((f) => { if (f.sheet) file1_sheets[f.path] = f.sheet; });
       files2.forEach((f) => { if (f.sheet) file2_sheets[f.path] = f.sheet; });
-      const m = {
-        file1: { name: mapping.name[0], account: mapping.account[0], amount: mapping.amount[0] },
-        file2: { name: mapping.name[1], account: mapping.account[1], amount: mapping.amount[1] },
+      const buildSideMap = (si: 0 | 1) => {
+        const out: Record<string, string | null> = {};
+        FIELD_KEYS.forEach((k, fi) => {
+          const val = mapping[k][si];
+          if (val) out[k] = val;
+          else if (manual[fi]?.[si]) out[k] = null;
+        });
+        return out;
       };
+      const m = { file1: buildSideMap(0), file2: buildSideMap(1) };
       const rk = (settings.record_key || "").split(",").map((s) => s.trim()).filter(Boolean);
       const res = await rpc<CompareResult>("compare", {
         file1: files1.map((f) => f.path),
@@ -517,20 +639,33 @@ export default function App() {
           thresholds: { confidence_low: Number(settings.confidence_low) },
         },
       }, 1800000);
+      if (runId !== runIdRef.current) return;
       setResult(res);
+      setDetail(null);
       const s = res.summary || {};
       const problems = (s.diff ?? 0) + (s.pending ?? 0) + (s.suspect ?? 0) + (s.unmatched ?? 0);
       setTab(problems > 0 ? "problems" : "ok");
+      setStatusFilter("all");
       setStatus(`核对完成：文件1 共 ${s.total ?? 0} 条，对不上 ${problems} 条（一致 ${s.ok ?? 0} 条）`);
       pushLog(`核对完成：文件1 ${s.total ?? 0} 条，一致 ${s.ok ?? 0}，差异 ${s.diff ?? 0}，待确认 ${s.pending ?? 0}，未找到 ${s.unmatched ?? 0}，文件2 另有 ${s.file2_only ?? 0}`);
     } catch (e) {
+      if (runId !== runIdRef.current) return;
       const msg = errText(e);
-      setStatus("核对失败");
-      showToast(`核对失败：${msg}`);
-      pushLog(`核对失败：${msg}`);
+      if (cancelledRef.current || msg.includes("已取消")) {
+        setStatus("已取消核对");
+        pushLog("已取消核对");
+        showToast("已取消核对");
+      } else {
+        setStatus("核对失败");
+        showToast(`核对失败：${msg}`, true);
+        pushLog(`核对失败：${msg}`);
+      }
     } finally {
-      setBusy(false);
-      setProgress("");
+      if (runId === runIdRef.current) {
+        setBusy(false);
+        setCancelling(false);
+        setRunProgress("");
+      }
     }
   };
 
@@ -556,28 +691,47 @@ export default function App() {
       showToast(`报告已导出：${r?.path || path}`);
       pushLog(`报告已导出：${r?.path || path}`);
     } catch (e) {
-      showToast(`导出失败：${errText(e)}`);
+      const msg = errText(e);
+      pushLog(`导出失败：${msg}`);
+      showToast(`导出失败：${msg}`, true);
     }
   };
-
-  const pendingItems = useMemo(
-    () => (result?.items || []).filter((i) => i.status === "pending"),
-    [result],
-  );
 
   const onSavedSettings = (s: AppSettings) => {
     setSettings(s);
   };
+
+  const missingMapping = (si: 0 | 1) => FIELD_KEYS
+    .filter((k) => !mapping[k][si])
+    .map((k) => FIELD_LABEL[k]);
+  const startBlockReason = (() => {
+    if (!files1.length || !files2.length) return "请选择文件1 与文件2";
+    if (files1.some((f) => f.loading || f.counting) || files2.some((f) => f.loading || f.counting)) {
+      return "文件读取或识别中…";
+    }
+    if (files1.some((f) => f.error) || files2.some((f) => f.error)) {
+      return "有文件读取失败，请移除或重试";
+    }
+    if (inferring) return "正在自动识别字段映射…";
+    const miss1 = missingMapping(0);
+    const miss2 = missingMapping(1);
+    if (miss1.length || miss2.length) {
+      const parts: string[] = [];
+      if (miss1.length) parts.push(`文件1 ${miss1.join("、")}`);
+      if (miss2.length) parts.push(`文件2 ${miss2.join("、")}`);
+      return `请完成字段映射：${parts.join("；")}`;
+    }
+    return "";
+  })();
 
   return (
     <div className="app-shell">
       <header className="toolbar">
         <div className="brand">
           <span className="brand-mark" aria-hidden="true">核</span>
-          <div>
-            <div className="brand-title">{info.name}</div>
-            <div className="brand-sub">v{info.version} · 本地 OCR 主解析 · 自动更新</div>
-          </div>
+          <span className="brand-title">{info.name}</span>
+          <span className="brand-meta">v{info.version}</span>
+          <span className="brand-chip">本地 OCR</span>
         </div>
         <div className="toolbar-right">
           {!isTauri && <span className="preview-flag">浏览器预览（Mock）</span>}
@@ -601,26 +755,32 @@ export default function App() {
               <div className="section-head-text">
                 <span className="section-step">步骤 1</span>
                 <h2 className="section-title">选择文件</h2>
-                <p className="section-note">文件1 是待核对明细，文件2 是基准侧；支持表格 / PDF / 图片，可多份，聚焦后 Ctrl+V 粘贴截图。</p>
+                <p className="section-note">文件1 待核对明细，文件2 基准侧；支持拖拽、点击或 Ctrl+V 粘贴。</p>
               </div>
             </div>
             <div className="intake-grid">
               <FileIntake
                 side="file1"
                 files={files1}
-                progress={progress}
+                progress={fileProgress}
+                dragging={draggingSide === "file1"}
                 onBrowse={() => browse("file1")}
                 onPaste={(e) => handlePaste("file1", e)}
+                onDropFiles={handleDropFiles("file1")}
                 onRemove={(p) => removeFile("file1", p)}
+                onRetry={(p) => { void retryFile("file1", p); }}
                 onChangeSheet={(p, s) => changeSheet("file1", p, s)}
               />
               <FileIntake
                 side="file2"
                 files={files2}
-                progress={progress}
+                progress={fileProgress}
+                dragging={draggingSide === "file2"}
                 onBrowse={() => browse("file2")}
                 onPaste={(e) => handlePaste("file2", e)}
+                onDropFiles={handleDropFiles("file2")}
                 onRemove={(p) => removeFile("file2", p)}
+                onRetry={(p) => { void retryFile("file2", p); }}
                 onChangeSheet={(p, s) => changeSheet("file2", p, s)}
               />
             </div>
@@ -631,9 +791,7 @@ export default function App() {
               <div className="section-head-text">
                 <span className="section-step">步骤 2</span>
                 <h2 className="section-title">字段映射</h2>
-                <p className="section-note">
-                  已根据表头、列内容和两侧相同值自动推断（本地计算，毫秒级）；可手动调整，改完点「开始核对」生效。
-                </p>
+                <p className="section-note">根据表头与列内容自动推断，可手动调整后开始核对。</p>
               </div>
               <Button
                 size="sm" variant="tinted" icon="refresh"
@@ -643,74 +801,89 @@ export default function App() {
                 {inferring ? "识别中…" : "重新自动识别"}
               </Button>
             </div>
-            <div className="mapping-card">
-              <div className="mapping-head">
-                <span>字段</span>
-                <span>文件1 · 列</span>
-                <span>文件2 · 列</span>
-              </div>
-              {FIELD_KEYS.map((k, fi) => (
-                <div className="mapping-row" key={k}>
-                  <span className="map-label">{FIELD_LABEL[k]}</span>
-                  {([0, 1] as const).map((si) => {
-                    const cols = si === 0 ? firstHeaders(files1) : firstHeaders(files2);
-                    const val = mapping[k][si] ?? "";
-                    const meta = mapMeta[fi]?.[si] || { source: "none", confidence: 0, evidence: "" };
-                    const isManual = manual[fi]?.[si];
-                    const source = isManual ? "manual" : meta.source;
-                      const srcLabel = MAP_SOURCE_LABEL[source] || source;
-                      const showPct = !isManual && source === "auto" && meta.confidence > 0;
-                    return (
-                      <div className="map-cell" key={si}>
-                        <select
-                          className="select"
-                          aria-label={`${FIELD_LABEL[k]} 在文件${si + 1} 的列`}
-                          value={val}
-                          onChange={(e) => setMapCol(k, si, e.target.value)}
-                        >
-                          <option value="">（未映射）</option>
-                          {cols.map((c) => <option key={c} value={c}>{c}</option>)}
-                          {val && !cols.includes(val) && <option value={val}>{val}</option>}
-                        </select>
-                        <div
-                          className={`map-meta src-${source}`}
-                          title={isManual ? "手动选择" : (meta.evidence || "未自动识别")}
-                        >
-                          <span className="map-src">{srcLabel}</span>
-                          {showPct && <span className="map-pct">{pct(meta.confidence)}</span>}
-                          {!isManual && meta.evidence && <span className="map-evidence">{meta.evidence}</span>}
-                        </div>
-                      </div>
-                    );
-                  })}
+            <div className="step2-grid">
+              <div className="mapping-card">
+                <div className="mapping-head">
+                  <span>字段</span>
+                  <span>文件1 · 列</span>
+                  <span>文件2 · 列</span>
                 </div>
-              ))}
-              <div className="actions-row">
-                <Button variant="primary" icon="play" disabled={busy} onClick={startCheck}>
-                  {busy ? "核对中…" : "开始核对"}
-                </Button>
-                <Button variant="tinted" disabled={!result || busy} onClick={startCheck}>重新核对</Button>
-                <Button variant="tinted" icon="download" disabled={!result || busy} onClick={exportReport}>
-                  导出核对报告
-                </Button>
-                <span className="status-text" role="status" aria-live="polite">
-                  {busy && progress ? progress : status}
-                </span>
+                {FIELD_KEYS.map((k) => (
+                  <div className="mapping-row" key={k}>
+                    <span className="map-label">{FIELD_LABEL[k]}</span>
+                    {([0, 1] as const).map((si) => {
+                      const cols = si === 0 ? firstHeaders(files1) : firstHeaders(files2);
+                      const val = mapping[k][si] ?? "";
+                      const disabled = cols.length === 0;
+                      return (
+                        <div className="map-cell" key={si}>
+                          <select
+                            className="select"
+                            aria-label={`${FIELD_LABEL[k]} 在文件${si + 1} 的列`}
+                            value={val}
+                            disabled={disabled}
+                            onChange={(e) => setMapCol(k, si, e.target.value)}
+                          >
+                            <option value="">{disabled ? "—" : "（未映射）"}</option>
+                            {cols.map((c) => <option key={c} value={c}>{c}</option>)}
+                            {val && !cols.includes(val) && <option value={val}>{val}</option>}
+                          </select>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
+                <div className="actions-row">
+                  <Button variant="primary" icon={busy ? undefined : "play"} disabled={busy || !!startBlockReason} onClick={startCheck}>
+                    {busy ? <><Spinner size={14} /> {cancelling ? "正在取消…" : "核对中…"}</> : result ? "重新核对" : "开始核对"}
+                  </Button>
+                  {busy && (
+                    <Button variant="tinted" disabled={cancelling} onClick={() => { void handleCancelCheck(); }}>
+                      {cancelling ? "正在取消…" : "取消核对"}
+                    </Button>
+                  )}
+                  <Button variant="tinted" icon="download" disabled={!result || busy} onClick={exportReport}>
+                    导出核对报告
+                  </Button>
+                  <span className="status-text" role="status" aria-live="polite">
+                    {busy ? status : (startBlockReason || status)}
+                  </span>
+                </div>
+                {busy && (
+                  <div className="run-status" role="status" aria-live="polite">
+                    <Spinner size={14} />
+                    <span className="run-status-text">{runProgress || "正在核对…"}</span>
+                    <div className="run-progress" aria-hidden="true"><span /></div>
+                  </div>
+                )}
+              </div>
+              <div className="run-log-card">
+                <div className="run-log-head">
+                  <span className="run-log-title">
+                    运行日志 <span className="run-log-count">{logs.length}</span>
+                  </span>
+                </div>
+                <div className="logbox" ref={logBoxRef} role="log" aria-live="polite">
+                  {logs.length === 0
+                    ? <span className="muted footnote">暂无日志</span>
+                    : logs.slice(-40).map((l, i) => <div key={i}>{l}</div>)}
+                </div>
               </div>
             </div>
           </section>
 
-          <section className="section">
+          <section className="section" ref={resultsRef}>
             <div className="section-head">
               <div className="section-head-text">
                 <span className="section-step">步骤 3</span>
                 <h2 className="section-title">核对结果</h2>
-                <p className="section-note">以文件1 为主体：只关注文件1 哪些记录对不上；文件2 多余记录不列为问题。</p>
+                <p className="section-note">以文件1 为主体，文件2 多余记录不列为问题；点击任意结果行查看字段明细。</p>
               </div>
             </div>
             {result ? (
               <ResultView
                 result={result}
+                mapping={mapping}
                 tab={tab}
                 onTab={(t) => { setTab(t); setStatusFilter("all"); }}
                 statusFilter={statusFilter}
@@ -719,52 +892,15 @@ export default function App() {
               />
             ) : (
               <div className="empty-card">
-                <div className="empty-glyph"><Icon name="swap" size={24} /></div>
-                <div className="empty-title">等待开始核对</div>
-                <div className="empty-desc">
-                  选择或粘贴两侧文件 → 确认字段映射 → 点击「开始核对」。结果只围绕文件1 展开：一致 / 差异 / 待确认 / 疑似 / 文件2中未找到。
+                <div className="empty-glyph"><Icon name="swap" size={18} /></div>
+                <div>
+                  <div className="empty-title">等待开始核对</div>
+                  <div className="empty-desc">选择两侧文件并确认字段映射后，点击「开始核对」查看逐条结果。</div>
                 </div>
               </div>
             )}
           </section>
         </main>
-
-        <aside className="rail">
-          <div className="rail-card">
-            <div className="rail-title-row">
-              <div className="rail-title">确认队列</div>
-              <span className="rail-count">{pendingItems.length}</span>
-            </div>
-            {pendingItems.length === 0 ? (
-              <div className="muted footnote">暂无低置信待确认项</div>
-            ) : (
-              pendingItems.map((it, idx) => (
-                <button type="button" key={idx} className="queue-item" onClick={() => setDetail(it)}>
-                  <span className="q-name">
-                    {it.file1?.fields?.name?.raw || it.file1?.fields?.account?.raw || "（无名）"}
-                    {it.file1?.row_no != null && <span className="q-row">第 {it.file1.row_no} 行</span>}
-                  </span>
-                  <span className="q-meta">
-                    低置信字段：{Object.keys(it.diff_fields || {})
-                      .filter((f) => it.diff_fields[f]?.low_confidence)
-                      .map((f) => FIELD_LABEL[f] || f).join("、") || "—"}
-                  </span>
-                </button>
-              ))
-            )}
-          </div>
-
-          <div className="rail-card">
-            <div className="rail-title-row">
-              <div className="rail-title">运行日志</div>
-            </div>
-            <div className="logbox">
-              {logs.length === 0
-                ? <span className="muted footnote">暂无日志</span>
-                : logs.slice(-12).map((l, i) => <div key={i}>{l}</div>)}
-            </div>
-          </div>
-        </aside>
       </div>
 
       {detail && <DetailInspector item={detail} onClose={() => setDetail(null)} />}
@@ -781,7 +917,15 @@ export default function App() {
           onInstallUpdate={handleInstallUpdate}
         />
       )}
-      {toast && <div className="toast" role="status" aria-live="polite">{toast}</div>}
+      {toast && (
+        <div
+          className={`toast ${toastError ? "toast-error" : ""}`}
+          role={toastError ? "alert" : "status"}
+          aria-live={toastError ? "assertive" : "polite"}
+        >
+          {toast}
+        </div>
+      )}
     </div>
   );
 }

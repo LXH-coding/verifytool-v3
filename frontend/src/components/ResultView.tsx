@@ -1,13 +1,14 @@
-import React, { useMemo } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { FIELD_LABEL, FIELD_KEYS, PROBLEM_STATUSES, SOURCE_LABEL, STATUS_LABEL } from "../types";
-import type { CompareItem, CompareResult, FieldValue } from "../types";
+import type { CompareItem, CompareResult, FieldValue, Mapping } from "../types";
 import { pct } from "../lib";
-import { Icon, Segmented, StatusBadge } from "./ui";
+import { Icon, StatusBadge } from "./ui";
 
 export type ResultTab = "problems" | "ok" | "all";
 
 type Props = {
   result: CompareResult;
+  mapping?: Mapping;
   tab: ResultTab;
   onTab: (t: ResultTab) => void;
   statusFilter: string;
@@ -21,10 +22,11 @@ function FieldCell({
   if (missing) return <span className="cell-missing">未找到</span>;
   if (!fv) return <span className="muted">—</span>;
   const empty = !fv.raw;
+  const tip = `来源 ${SOURCE_LABEL[fv.source] || fv.source} · 置信度 ${pct(fv.confidence)}${fv.notes?.length ? " · " + fv.notes.join("；") : ""}`;
   return (
     <span
       className={`cell-val ${diff ? "is-diff" : ""}`}
-      title={`来源 ${SOURCE_LABEL[fv.source] || fv.source} · 置信度 ${pct(fv.confidence)}${fv.notes?.length ? " · " + fv.notes.join("；") : ""}`}
+      title={`${fv.raw || "（空）"} · ${tip}`}
     >
       {empty ? <span className="muted">（空）</span> : fv.raw}
       {diff && <span className="diff-flag" aria-label="不一致">≠</span>}
@@ -34,7 +36,7 @@ function FieldCell({
 }
 
 export default function ResultView({
-  result, tab, onTab, statusFilter, onStatusFilter, onPick,
+  result, mapping, tab, onTab, statusFilter, onStatusFilter, onPick,
 }: Props) {
   const items = result.items || [];
   const s = result.summary || {};
@@ -62,11 +64,28 @@ export default function ResultView({
     return list;
   }, [items, tab, statusFilter]);
 
-  const tabOptions: { value: ResultTab; label: string; count: number }[] = [
-    { value: "problems", label: "对不上", count: problemCount },
-    { value: "ok", label: "一致", count: ok },
-    { value: "all", label: "全部（文件1）", count: total },
-  ];
+  const [activeRow, setActiveRow] = useState(0);
+  const tbodyRef = useRef<HTMLTableSectionElement>(null);
+  useEffect(() => {
+    if (activeRow >= filtered.length) {
+      setActiveRow(Math.max(0, filtered.length - 1));
+    }
+  }, [filtered.length, activeRow]);
+  const focusRow = (idx: number) => {
+    if (!filtered.length) return;
+    const next = Math.max(0, Math.min(filtered.length - 1, idx));
+    setActiveRow(next);
+    const rows = tbodyRef.current?.querySelectorAll<HTMLTableRowElement>("tr");
+    rows?.[next]?.focus();
+  };
+
+  const file1FieldMap = (result.meta?.file1?.field_map || {}) as Record<string, string | null | undefined>;
+  const file2FieldMap = (result.meta?.file2?.field_map || {}) as Record<string, string | null | undefined>;
+  const colLabel = (side: 1 | 2, field: "name" | "account" | "amount") => {
+    const idx = side === 1 ? 0 : 1;
+    const map = side === 1 ? file1FieldMap : file2FieldMap;
+    return mapping?.[field]?.[idx] || map[field] || FIELD_LABEL[field];
+  };
 
   const filterOptions = [
     { key: "all", label: "全部问题", count: problemCount },
@@ -86,47 +105,50 @@ export default function ResultView({
         </div>
       )}
 
-      <div className="summary-grid">
-        <div className="sum-block">
-          <div className="sum-label">文件1 记录</div>
-          <div className="sum-value">{total}<span className="sum-unit">条</span></div>
-        </div>
-        <div className={`sum-block ${problemCount > 0 ? "sum-problem" : ""}`}>
-          <div className="sum-label">对不上</div>
-          <div className="sum-value">{problemCount}<span className="sum-unit">条</span></div>
-          <div className="sum-note">
-            {problemCount > 0
-              ? `差异 ${diff} · 待确认 ${pending} · 疑似 ${suspect} · 未找到 ${unmatched}`
-              : "全部对上"}
+      <div className="summary-bar">
+        <div className="summary-metrics" role="group" aria-label="核对结果分类">
+          <button
+            type="button"
+            className={`sum-metric ${tab === "all" ? "is-on" : ""}`}
+            aria-pressed={tab === "all"}
+            onClick={() => onTab("all")}
+          >
+            <span className="sum-metric-label">文件1 记录</span>
+            <span className="sum-metric-value">{total}</span>
+            <span className="sum-metric-unit">条</span>
+          </button>
+          <button
+            type="button"
+            className={`sum-metric sum-problem ${problemCount > 0 ? "has-problem" : ""} ${tab === "problems" ? "is-on" : ""}`}
+            aria-pressed={tab === "problems"}
+            onClick={() => onTab("problems")}
+          >
+            <span className="sum-metric-label">对不上</span>
+            <span className="sum-metric-value">{problemCount}</span>
+            <span className="sum-metric-unit">条</span>
+            <span className="sum-metric-note">
+              {problemCount > 0
+                ? `差异 ${diff} · 待确认 ${pending} · 疑似 ${suspect} · 未找到 ${unmatched}`
+                : "全部对上"}
+            </span>
+          </button>
+          <button
+            type="button"
+            className={`sum-metric sum-ok ${ok > 0 ? "has-ok" : ""} ${tab === "ok" ? "is-on" : ""}`}
+            aria-pressed={tab === "ok"}
+            onClick={() => onTab("ok")}
+          >
+            <span className="sum-metric-label">一致</span>
+            <span className="sum-metric-value">{ok}</span>
+            <span className="sum-metric-unit">条</span>
+          </button>
+          <div className="sum-metric sum-neutral">
+            <span className="sum-metric-label">文件2 另有</span>
+            <span className="sum-metric-value">{file2Only}</span>
+            <span className="sum-metric-unit">条</span>
+            <span className="sum-metric-note">不计入问题</span>
           </div>
         </div>
-        <div className={`sum-block ${ok > 0 ? "sum-ok" : ""}`}>
-          <div className="sum-label">一致</div>
-          <div className="sum-value">{ok}<span className="sum-unit">条</span></div>
-        </div>
-        <div className="sum-block sum-neutral">
-          <div className="sum-label">文件2 另有</div>
-          <div className="sum-value">{file2Only}<span className="sum-unit">条</span></div>
-          <div className="sum-note">未参与核对，不计入问题</div>
-        </div>
-      </div>
-
-      <div className="sum-foot">
-        <span>以文件2 为基准核对文件1，只列出文件1 记录的对上情况。</span>
-        <span className="sum-money">
-          文件1 合计 <b>{s.file1_amount_total ?? "—"}</b>
-          <span className="dot-sep" aria-hidden="true">·</span>
-          文件2 合计 <b>{s.file2_amount_total ?? "—"}</b>
-        </span>
-      </div>
-
-      <div className="result-toolbar">
-        <Segmented
-          ariaLabel="核对结果分类"
-          options={tabOptions}
-          value={tab}
-          onChange={onTab}
-        />
         {tab === "problems" && problemCount > 0 && (
           <div className="filter-chips" role="group" aria-label="按问题类型筛选">
             {filterOptions.map((o) => (
@@ -142,6 +164,11 @@ export default function ResultView({
             ))}
           </div>
         )}
+        <span className="sum-money">
+          文件1 合计 <b>{s.file1_amount_total ?? "—"}</b>
+          <span className="dot-sep" aria-hidden="true">·</span>
+          文件2 合计 <b>{s.file2_amount_total ?? "—"}</b>
+        </span>
       </div>
 
       {filtered.length === 0 ? (
@@ -160,20 +187,29 @@ export default function ResultView({
       ) : (
         <div className="table-wrap">
           <table className="result-table">
+            <caption className="sr-only">核对结果明细表（文件1 共 {total} 条；点击行或按 Enter 查看字段明细）</caption>
             <thead>
               <tr>
-                <th>状态</th>
-                <th>文件1 行</th>
-                <th>文件1 · {FIELD_LABEL.name}</th>
-                <th>文件2 · {FIELD_LABEL.name}</th>
-                <th>文件1 · {FIELD_LABEL.account}</th>
-                <th>文件2 · {FIELD_LABEL.account}</th>
-                <th className="num">文件1 · {FIELD_LABEL.amount}</th>
-                <th className="num">文件2 · {FIELD_LABEL.amount}</th>
-                <th>原因</th>
+                <th scope="col">状态</th>
+                <th scope="col" className="num">文件1 行</th>
+                <th scope="col">文件1 · {colLabel(1, "name")}</th>
+                <th scope="col">文件2 · {colLabel(2, "name")}</th>
+                <th scope="col">文件1 · {colLabel(1, "account")}</th>
+                <th scope="col">文件2 · {colLabel(2, "account")}</th>
+                <th scope="col" className="num">文件1 · {colLabel(1, "amount")}</th>
+                <th scope="col" className="num">文件2 · {colLabel(2, "amount")}</th>
+                <th scope="col">原因</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody
+              ref={tbodyRef}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown") { e.preventDefault(); focusRow(activeRow + 1); }
+                else if (e.key === "ArrowUp") { e.preventDefault(); focusRow(activeRow - 1); }
+                else if (e.key === "Home") { e.preventDefault(); focusRow(0); }
+                else if (e.key === "End") { e.preventDefault(); focusRow(filtered.length - 1); }
+              }}
+            >
               {filtered.map((it, i) => {
                 const r1 = it.file1;
                 const r2 = it.file2;
@@ -183,15 +219,16 @@ export default function ResultView({
                   <tr
                     key={i}
                     className={`row-${it.status}`}
-                    tabIndex={0}
+                    tabIndex={i === activeRow ? 0 : -1}
+                    title="点击查看详情"
                     onClick={() => onPick(it)}
+                    onFocus={() => setActiveRow(i)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
                         onPick(it);
                       }
                     }}
-                    aria-label={`查看文件1 第 ${rowNo} 行明细`}
                   >
                     <td><StatusBadge status={it.status} /></td>
                     <td className="num">{rowNo}</td>
@@ -231,7 +268,14 @@ export default function ResultView({
                         low={!!it.diff_fields?.amount?.low_confidence} missing={noFile2}
                       />
                     </td>
-                    <td className="reason">{it.reason || <span className="muted">—</span>}</td>
+                    <td>
+                      <div className="reason-cell">
+                        <span className="reason" title={it.reason || ""}>
+                          {it.reason || <span className="muted">—</span>}
+                        </span>
+                        <Icon name="chevron-down" size={14} className="row-detail-chev" />
+                      </div>
+                    </td>
                   </tr>
                 );
               })}

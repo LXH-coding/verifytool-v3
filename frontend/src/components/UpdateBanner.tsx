@@ -33,11 +33,11 @@ export default function UpdateBanner({
   const percent = p ? Math.max(0, Math.min(100, Math.round(p.percent || 0))) : 0;
 
   return (
-    <div className={`update-banner st-${st}`} role="status" aria-live="polite">
+    <div className={`update-banner st-${st}`}>
       <div className="update-icon">
         {st === "downloading" || st === "installing" ? <Spinner size={16} /> : <Icon name="download" size={17} />}
       </div>
-      <div className="update-body">
+      <div className="update-body" role="status" aria-live="polite">
         {st === "available" && rel && (
           <>
             <div className="update-title">发现新版本 v{rel.version}</div>
@@ -50,7 +50,14 @@ export default function UpdateBanner({
         {st === "downloading" && rel && (
           <>
             <div className="update-title">正在下载更新 v{rel.version}… {percent}%</div>
-            <div className="update-progress" aria-label={`下载进度 ${percent}%`}>
+            <div
+              className="update-progress"
+              role="progressbar"
+              aria-label={`下载进度 ${percent}%`}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={percent}
+            >
               <span style={{ width: `${percent}%` }} />
             </div>
             <div className="update-sub">
@@ -86,7 +93,7 @@ export default function UpdateBanner({
       <div className="update-actions">
         {st === "available" && (
           <>
-            <Button size="sm" variant="primary" icon="download" onClick={onDownload}>下载并安装</Button>
+            <Button size="sm" variant="primary" icon="download" onClick={onDownload}>下载更新</Button>
             <Button size="sm" variant="tinted" onClick={onOpenSettings}>详情</Button>
             <Button size="sm" variant="plain" onClick={() => setCollapsed(true)}>稍后</Button>
           </>

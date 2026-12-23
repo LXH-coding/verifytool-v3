@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useRef, useState } from "react";
 import { saveSettings } from "../api";
 import { errText, fmtBytes, fmtDateTime } from "../lib";
+import { FIELD_KEYS } from "../types";
 import type { AppSettings, UpdateSnapshot } from "../types";
+import { useFocusTrap } from "../hooks/useFocusTrap";
 import { Button, Icon, Switch } from "./ui";
 
 type Props = {
@@ -32,33 +34,71 @@ function updateStatusText(u: UpdateSnapshot | null, checking: boolean): string {
   }
 }
 
+const snapshotOf = (s: AppSettings, lowText: string): string => JSON.stringify({
+  ...s,
+  confidence_low: lowText.trim(),
+  record_key: (s.record_key || "").trim(),
+  hotkey: (s.hotkey || "").trim(),
+});
+
+const ALLOWED_RECORD_KEYS = new Set<string>(FIELD_KEYS as readonly string[]);
+const MODIFIER_KEYS = new Set([
+  "ctrl", "control", "alt", "shift", "super", "command", "cmd", "commandorcontrol",
+]);
+
 export default function SettingsSheet({
   settings, appVersion, update, updateChecking,
   onClose, onSaved, onCheckUpdate, onDownloadUpdate, onInstallUpdate,
 }: Props) {
-  const [draft, setDraft] = useState<AppSettings>({
+  const initialDraft = (): AppSettings => ({
     ...settings,
     update: { auto_check: true, mode: "confirm", ...(settings.update || {}) },
   });
+  const [draft, setDraft] = useState<AppSettings>(initialDraft);
+  const [lowText, setLowText] = useState(String(settings.confidence_low));
+  const [initialSnap] = useState(() => snapshotOf(initialDraft(), String(settings.confidence_low)));
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState("");
+  const modalRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const errors: { low?: string; recordKey?: string; hotkey?: string } = {};
+  const lowNum = Number(lowText);
+  if (!lowText.trim() || !Number.isFinite(lowNum) || lowNum <= 0 || lowNum > 1) {
+    errors.low = "低置信阈值需为大于 0 且不超过 1 的数值（例如 0.8）";
+  }
+  const rkParts = (draft.record_key || "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (rkParts.some((k) => !ALLOWED_RECORD_KEYS.has(k))) {
+    errors.recordKey = `记录键只能使用 ${FIELD_KEYS.join(" / ")}，多个用逗号分隔`;
+  }
+  if (draft.hotkey_enabled) {
+    const hk = (draft.hotkey || "").trim();
+    const parts = hk.split("+").map((s) => s.trim()).filter(Boolean);
+    if (!hk || parts.length < 2 || MODIFIER_KEYS.has(parts[parts.length - 1].toLowerCase())) {
+      errors.hotkey = "快捷键格式如 Alt+Space（需要修饰键 + 按键）";
+    }
+  }
+  const valid = Object.keys(errors).length === 0;
+  const dirty = snapshotOf(draft, lowText) !== initialSnap;
+
+  const requestClose = () => {
+    if (dirty && !window.confirm("设置有未保存的修改，确定放弃并关闭？")) return;
+    onClose();
+  };
+  useFocusTrap(modalRef, requestClose);
 
   const save = async () => {
+    if (!valid) {
+      setMsg("请先修正表单中的错误");
+      return;
+    }
     setSaving(true);
     setMsg("");
     try {
       const s = await saveSettings({
         ...draft,
-        confidence_low: Number(draft.confidence_low),
-        record_key: draft.record_key.trim(),
+        confidence_low: Number(lowText),
+        record_key: (draft.record_key || "").trim(),
+        hotkey: (draft.hotkey || "").trim(),
         update: {
           auto_check: draft.update?.auto_check ?? true,
           mode: draft.update?.mode ?? "confirm",
@@ -79,17 +119,19 @@ export default function SettingsSheet({
   const progressPct = Math.max(0, Math.min(100, Math.round(u?.progress?.percent || 0)));
 
   return (
-    <div className="sheet-backdrop" onClick={onClose}>
+    <div className="sheet-backdrop" onClick={(e) => { if (e.target === e.currentTarget) requestClose(); }}>
       <div
+        ref={modalRef}
         className="sheet-modal"
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-title"
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="sheet-head">
           <h2 id="settings-title">设置</h2>
-          <button type="button" className="icon-btn" aria-label="关闭设置" onClick={onClose}>
+          <button type="button" className="icon-btn" aria-label="关闭设置" onClick={requestClose}>
             <Icon name="x" size={16} />
           </button>
         </div>
@@ -101,22 +143,29 @@ export default function SettingsSheet({
               <label className="set-row col">
                 <span className="set-label">低置信阈值</span>
                 <input
-                  className="input narrow"
+                  className={`input narrow ${errors.low ? "is-invalid" : ""}`}
                   type="number" min={0} max={1} step={0.01}
-                  value={draft.confidence_low}
-                  onChange={(e) => setDraft({ ...draft, confidence_low: Number(e.target.value) })}
+                  value={lowText}
+                  data-modal-initial-focus
+                  aria-invalid={!!errors.low}
+                  aria-describedby={errors.low ? "low-help low-error" : "low-help"}
+                  onChange={(e) => setLowText(e.target.value)}
                 />
-                <span className="set-help">低于阈值的字段进入「待确认」，不直接判为差异。</span>
+                <span className="set-help" id="low-help">低于阈值的字段进入「待确认」，不直接判为差异（需 0–1 之间，例如 0.8）。</span>
+                {errors.low && <span className="field-error" id="low-error">{errors.low}</span>}
               </label>
               <label className="set-row col">
                 <span className="set-label">记录键</span>
                 <input
-                  className="input"
+                  className={`input ${errors.recordKey ? "is-invalid" : ""}`}
                   value={draft.record_key}
+                  aria-invalid={!!errors.recordKey}
+                  aria-describedby={errors.recordKey ? "rk-help rk-error" : "rk-help"}
                   onChange={(e) => setDraft({ ...draft, record_key: e.target.value })}
                   placeholder="account"
                 />
-                <span className="set-help">逗号分隔，如 account 或 account,name；留空按行号对齐并提示风险。</span>
+                <span className="set-help" id="rk-help">逗号分隔，如 account 或 account,name；留空按行号对齐并提示风险。</span>
+                {errors.recordKey && <span className="field-error" id="rk-error">{errors.recordKey}</span>}
               </label>
             </div>
           </section>
@@ -174,7 +223,7 @@ export default function SettingsSheet({
                       disabled={u?.status === "error" && !u?.release}
                       onClick={onDownloadUpdate}
                     >
-                      下载并安装
+                      下载更新
                     </Button>
                   )}
                   {u?.status === "downloaded" && (
@@ -191,7 +240,14 @@ export default function SettingsSheet({
                   {st}
                 </div>
                 {u?.status === "downloading" && (
-                  <div className="update-progress" aria-label={`下载进度 ${progressPct}%`}>
+                  <div
+                    className="update-progress"
+                    role="progressbar"
+                    aria-label={`下载进度 ${progressPct}%`}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={progressPct}
+                  >
                     <span style={{ width: `${progressPct}%` }} />
                   </div>
                 )}
@@ -238,12 +294,16 @@ export default function SettingsSheet({
               <label className="set-row">
                 <span className="set-label">快捷键</span>
                 <input
-                  className="input narrow"
+                  className={`input narrow ${errors.hotkey ? "is-invalid" : ""}`}
                   value={draft.hotkey}
+                  disabled={!draft.hotkey_enabled}
+                  aria-invalid={!!errors.hotkey}
+                  aria-describedby={errors.hotkey ? "hk-error" : undefined}
                   onChange={(e) => setDraft({ ...draft, hotkey: e.target.value })}
                   placeholder="Alt+Space"
                 />
               </label>
+              {errors.hotkey && <div className="field-error set-row-error" id="hk-error">{errors.hotkey}</div>}
               <div className="set-row">
                 <span className="set-label">开机自启动</span>
                 <Switch
@@ -262,8 +322,8 @@ export default function SettingsSheet({
         </div>
 
         <div className="sheet-foot">
-          <Button variant="tinted" onClick={onClose}>取消</Button>
-          <Button variant="primary" disabled={saving} onClick={save}>
+          <Button variant="tinted" onClick={requestClose}>取消</Button>
+          <Button variant="primary" disabled={saving || !valid} onClick={save}>
             {saving ? "保存中…" : "保存"}
           </Button>
         </div>

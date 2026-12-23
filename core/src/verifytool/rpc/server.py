@@ -56,6 +56,7 @@ class RpcServer:
         self._inbox: "queue.Queue[dict | None]" = queue.Queue()
         self._write_lock = threading.Lock()
         self._running = True
+        self._cancel_event = threading.Event()
 
     # ---- IO ----
     def write(self, obj: dict) -> None:
@@ -84,6 +85,12 @@ class RpcServer:
                     self._inbox.put({"ok": False,
                                      "error": _error_obj(ValueError(f"无效 JSON：{e}"))})
                     continue
+                if isinstance(msg, dict) and msg.get("method") == "cancel":
+                    # 取消必须在读者线程立即生效，否则主循环执行 compare 时无法处理
+                    self._cancel_event.set()
+                    self.write({"id": msg.get("id"), "ok": True,
+                                "result": {"cancelled": True}})
+                    continue
                 self._inbox.put(msg)
         except Exception as e:
             self._inbox.put({"ok": False, "error": _error_obj(e)})
@@ -94,6 +101,9 @@ class RpcServer:
         params = params or {}
         if method == "ping":
             return {"pong": True, "version": VERSION}
+        if method == "cancel":
+            self._cancel_event.set()
+            return {"cancelled": True}
         if method == "extract":
             path = params.get("path")
             if not path:
@@ -148,17 +158,23 @@ class RpcServer:
                 cfg = load_config(params.get("cfg_overrides"))
 
             def progress(msg):
-                self.write({"event": "progress", "payload": {"message": msg}})
+                self.write({"event": "progress",
+                            "payload": {"message": msg, "scope": "compare"}})
 
-            result = service.compare_files(
-                list(file1), list(file2),
-                file1_sheets=params.get("file1_sheets") or {},
-                file2_sheets=params.get("file2_sheets") or {},
-                mapping=params.get("mapping"),
-                record_key=params.get("record_key"),
-                cfg=cfg, dpi=int(params.get("dpi") or 300),
-                progress=progress,
-            )
+            self._cancel_event.clear()
+            try:
+                result = service.compare_files(
+                    list(file1), list(file2),
+                    file1_sheets=params.get("file1_sheets") or {},
+                    file2_sheets=params.get("file2_sheets") or {},
+                    mapping=params.get("mapping"),
+                    record_key=params.get("record_key"),
+                    cfg=cfg, dpi=int(params.get("dpi") or 300),
+                    progress=progress,
+                    should_cancel=self._cancel_event.is_set,
+                )
+            finally:
+                self._cancel_event.clear()
             if self.store is not None:
                 tid = self.store.create_task()
                 for p in file1:

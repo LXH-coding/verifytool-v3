@@ -105,6 +105,11 @@ def main():
               r.get("ok") is False and "message" in (r.get("error") or {}),
               str(r.get("error"))[:100])
 
+        r = call("6b", "cancel")
+        check("cancel 返回 cancelled=true（读者线程即时响应）",
+              r.get("ok") is True and (r.get("result") or {}).get("cancelled") is True,
+              str(r.get("result"))[:80])
+
         r = call("7", "shutdown")
         check("shutdown 正常返回", r.get("ok") is True)
         proc.wait(timeout=10)

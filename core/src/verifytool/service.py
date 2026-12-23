@@ -14,6 +14,7 @@ import threading
 from collections import OrderedDict
 
 from .config import load_config
+from .errors import CancelledError
 from .matching import merge_extractions
 from .matching.matcher import compare_extractions
 from .matching.sanity import check_all
@@ -28,13 +29,42 @@ _CACHE: "OrderedDict[tuple, dict]" = OrderedDict()
 _CACHE_LOCK = threading.Lock()
 
 
+def _extract_cfg_view(cfg: dict) -> dict:
+    """抽取缓存只关心抽取/校验/OCR 参数，排除仅影响匹配的配置。"""
+    out = {}
+    for k, v in (cfg or {}).items():
+        if k in ("alignment", "inference"):
+            continue
+        if k == "thresholds" and isinstance(v, dict):
+            v = {tk: tv for tk, tv in v.items() if tk != "confidence_low"}
+        out[k] = v
+    return out
+
+
 def _cfg_fingerprint(cfg: dict) -> str:
-    """配置指纹（整份 cfg，含阈值与本地模型参数）。"""
+    """配置指纹（排除仅匹配用的 confidence_low/alignment/inference）。"""
     try:
-        raw = json.dumps(cfg or {}, ensure_ascii=False, sort_keys=True, default=str)
+        raw = json.dumps(_extract_cfg_view(cfg), ensure_ascii=False,
+                         sort_keys=True, default=str)
     except Exception:
         raw = repr(cfg)
     return hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest()[:16]
+
+
+def _raise_if_cancelled(should_cancel) -> None:
+    if should_cancel is not None and should_cancel():
+        raise CancelledError("已取消")
+
+
+def _guard_progress(progress, should_cancel):
+    if should_cancel is None:
+        return progress
+
+    def guarded(msg):
+        _raise_if_cancelled(should_cancel)
+        if progress:
+            progress(msg)
+    return guarded
 
 
 def _cache_key(path: str, sheet: str | None, dpi: int, cfg: dict) -> tuple:
@@ -76,14 +106,17 @@ def _ensure_imports():
 
 
 def extract_file(path: str, cfg: dict | None = None, sheet: str | None = None,
-                 dpi: int = 300, progress=None, use_cache: bool = True) -> Extraction:
+                 dpi: int = 300, progress=None, use_cache: bool = True,
+                 should_cancel=None) -> Extraction:
     """单文件抽取：表格走规则抽取器，PDF/图片走本地 OCR 抽取器（带进程内缓存）。"""
     cfg = cfg or load_config()
     _ensure_imports()
+    _raise_if_cancelled(should_cancel)
     key = _cache_key(path, sheet, dpi, cfg) if use_cache else None
     if key is not None:
         hit = _cache_get(key)
         if hit is not None:
+            _raise_if_cancelled(should_cancel)
             return hit
     if kinds.is_table(path):
         ext_name = os.path.splitext(path)[1].lower()
@@ -97,7 +130,10 @@ def extract_file(path: str, cfg: dict | None = None, sheet: str | None = None,
         extractor = EXTRACTORS.get("ocr")
         if extractor is None:
             raise ValueError("未注册文档抽取器（ocr）")
-        ext = extractor(path, cfg=cfg, dpi=dpi, progress=progress)
+        ext = extractor(path, cfg=cfg, dpi=dpi,
+                        progress=_guard_progress(progress, should_cancel),
+                        should_cancel=should_cancel)
+    _raise_if_cancelled(should_cancel)
     if key is not None:
         _cache_put(key, ext)
         hit = _cache_get(key)
@@ -209,7 +245,7 @@ def compare_files(file1_paths: list[str], file2_paths: list[str],
                   file1_sheets: dict | None = None, file2_sheets: dict | None = None,
                   mapping: dict | None = None, record_key: list[str] | None = None,
                   cfg: dict | None = None, dpi: int = 300,
-                  progress=None) -> CompareResult:
+                  progress=None, should_cancel=None) -> CompareResult:
     """端到端比对：多文件(每侧) → 抽取 → 合并 → 对齐/比对 → 自检。
 
     file1_sheets / file2_sheets: {path: sheet_name}（表格多 sheet 选择）。
@@ -217,19 +253,26 @@ def compare_files(file1_paths: list[str], file2_paths: list[str],
     cfg = cfg or load_config()
     file1_sheets = file1_sheets or {}
     file2_sheets = file2_sheets or {}
+    _raise_if_cancelled(should_cancel)
+    safe_progress = _guard_progress(progress, should_cancel)
 
     def _extract_side(paths, sheets):
         exts = []
         for p in paths:
+            _raise_if_cancelled(should_cancel)
             sheet = sheets.get(p)
-            if progress:
-                progress(f"正在解析 {os.path.basename(p)}…")
+            if safe_progress:
+                safe_progress(f"正在解析 {os.path.basename(p)}…")
             exts.append(extract_file(p, cfg=cfg, sheet=sheet, dpi=dpi,
-                                     progress=progress))
+                                     progress=safe_progress,
+                                     should_cancel=should_cancel))
+            _raise_if_cancelled(should_cancel)
         return exts
 
     e1 = compare_side(_extract_side(list(file1_paths), file1_sheets), cfg)
+    _raise_if_cancelled(should_cancel)
     e2 = compare_side(_extract_side(list(file2_paths), file2_sheets), cfg)
+    _raise_if_cancelled(should_cancel)
     result = compare_extractions(e1, e2, mapping=mapping, cfg=cfg, record_key=record_key)
 
     # 健康自检（提取/表格/配对/对齐风险）
