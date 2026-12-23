@@ -21,7 +21,10 @@ from ..parsers import kinds
 from ..parsers.header_map import field_indices as _field_indices
 from ..record_rules import is_record_row
 from ..validators.fields import validate_field
-from .engine import get_crop_engine, get_ocr_engine, ocr_crop_scored, ocr_items
+from .engine import (
+    crop_has_ink, get_crop_engine, get_ocr_engine, ocr_crop_scored,
+    ocr_crop_scored_batch, ocr_items,
+)
 from .layout import (
     _band_field_hits, _row_field_hits, build_bands, build_intervals, deskew,
     detect_lines, fallback_grid, find_header_band, intervals_from_header,
@@ -81,21 +84,29 @@ def _pick_cell(field, refined, fallback, cfg=None):
     return refined or fallback
 
 
-def _refine_cell_scored(engine, img, x0, x1, band, fallback, fallback_score,
-                        field, cfg) -> tuple[str, float, bool]:
-    """三字段共用的原图精识 + 分歧复核 → (文本, 置信度, 是否歧义)。
+def _fallback_needs_refine(field, text, score, cfg, trust_conf, item_count, overflow):
+    """全页 fallback 是否足够可信（可信则跳过裁剪精识直接采信）。"""
+    if not (text or "").strip():
+        return True
+    if float(score or 0.0) < trust_conf:
+        return True
+    if item_count != 1 or overflow:
+        return True
+    if field == "name":
+        if not _name_plausible(text):
+            return True
+    elif field in ("account", "amount"):
+        valid, _norm, _notes = validate_field(field, text, cfg)
+        if valid is False:
+            return True
+    return False
 
-    歧义：refined（2x 精识）/ fallback（行带文本）/ second（3x 复核）中所有非空
-    候选互不相同（没有任何两个一致），由本地质量守卫降级待确认。
-    """
-    y0, y1 = band
-    refined, s2 = ocr_crop_scored(engine, img, x0 + 2, x1 - 2, y0 + 2, y1 - 2, scale=2)
-    second, s3 = "", 0.0
+
+def _resolve_refined_cell(field, refined, s2, fallback, fallback_score,
+                          second, s3, cfg) -> tuple[str, float, bool]:
+    """合并 2x 精识 / 行带 fallback / 3x 复核候选 → (文本, 置信度, 是否歧义)。"""
     if refined and refined == fallback:
-        vals = [v for v in (refined, fallback, second) if v]
-        ambiguous = len(vals) >= 2 and len(set(vals)) == len(vals)
-        return refined, max(s2, fallback_score), ambiguous
-    second, s3 = ocr_crop_scored(engine, img, x0 + 2, x1 - 2, y0 + 2, y1 - 2, scale=3)
+        return refined, max(s2, fallback_score), False
     vals = [v for v in (refined, fallback, second) if v]
     ambiguous = len(vals) >= 2 and len(set(vals)) == len(vals)
     if second and second == fallback:
@@ -109,6 +120,18 @@ def _refine_cell_scored(engine, img, x0, x1, band, fallback, fallback_score,
     if pick and pick == fallback:
         return pick, fallback_score, ambiguous
     return pick, s2, ambiguous
+
+
+def _refine_cell_scored(engine, img, x0, x1, band, fallback, fallback_score,
+                        field, cfg) -> tuple[str, float, bool]:
+    """单格精识 + 分歧复核（兼容入口；_scan_rows 走批量等价路径）。"""
+    y0, y1 = band
+    refined, s2 = ocr_crop_scored(engine, img, x0 + 2, x1 - 2, y0 + 2, y1 - 2, scale=2)
+    second, s3 = "", 0.0
+    if not (refined and refined == fallback):
+        second, s3 = ocr_crop_scored(engine, img, x0 + 2, x1 - 2, y0 + 2, y1 - 2, scale=3)
+    return _resolve_refined_cell(field, refined, s2, fallback, fallback_score,
+                                 second, s3, cfg)
 
 
 def _items_in_band_interval_scored(items, band, interval):
@@ -265,9 +288,18 @@ def _check_cancel(should_cancel) -> None:
 
 
 def _scan_rows(page, seg, img, bands, intervals, columns, field_col, items,
-               first_data_band, cfg, diag=None, should_cancel=None):
-    """从行带中提取数据行 → (records, total_fv, columns, field_col)。"""
+               first_data_band, cfg, diag=None, progress=None, has_grid=False,
+               should_cancel=None):
+    """从行带中提取数据行 → (records, total_fv, columns, field_col)。
+
+    单元格精识按行带收集后两阶段批量识别：先整批 2x，再只对「2x 与行带
+    fallback 不一致 / 2x 为空且有前景」的格子整批 3x；结果与逐格
+    `_refine_cell_scored` 完全等价。每行带与批次边界检查 should_cancel。
+    """
     rows, total_fv = [], None
+    plans = []
+    trust_conf = float((cfg.get("ocr_engine") or {}).get(
+        "fullpage_trust_confidence", 0.90))
     for bi, band in enumerate(bands):
         _check_cancel(should_cancel)
         if bi < first_data_band:
@@ -314,6 +346,7 @@ def _scan_rows(page, seg, img, bands, intervals, columns, field_col, items,
             col_scores[c["header"]] = sc
 
         fields: dict[str, FieldValue] = {}
+        tasks = []
         for field, col_i in field_col.items():
             if col_i is None:
                 fields[field] = FieldValue(raw="", normalized="", source="ocr",
@@ -329,20 +362,89 @@ def _scan_rows(page, seg, img, bands, intervals, columns, field_col, items,
                 val = _item_nearest(items, band, header_cx,
                                     exclude=[c["header"] for c in columns]) or fallback
                 fields[field] = _make_field(field, val, fb_score or 0.9, cfg, "ocr")
+                continue
+            cell_items = [it for it in band_items if x0 <= it["cx"] <= x1]
+            overflow = any(it["x0"] < x0 or it["x1"] > x1 for it in cell_items)
+            # 有表格线页面（扫描件）全页 fallback 对账号数字串容易少/多一位，账号一律裁剪精识
+            force_refine = bool(has_grid and field == "account")
+            if not force_refine and not _fallback_needs_refine(
+                    field, fallback, fb_score, cfg, trust_conf,
+                    len(cell_items), overflow):
+                fields[field] = _make_field(field, fallback, fb_score, cfg, "ocr")
+                continue
+            if not fallback and not crop_has_ink(
+                    img, x0 + 2, x1 - 2, band[0] + 2, band[1] - 2):
+                fields[field] = _make_field(field, "", 0.0, cfg, "ocr")
+                continue
+            tasks.append({
+                "field": field, "x0": x0, "x1": x1,
+                "y0": band[0], "y1": band[1],
+                "fallback": fallback, "fb_score": fb_score,
+                "refined": "", "s2": 0.0, "second": "", "s3": 0.0,
+            })
+            fields[field] = None
+        plans.append({"band": band, "cols": cols, "col_scores": col_scores,
+                      "fields": fields, "tasks": tasks})
+
+    _check_cancel(should_cancel)
+    all_tasks = [t for p in plans for t in p["tasks"]]
+    if all_tasks:
+        if progress:
+            progress(f"正在本地 OCR 识别第 {page} 页/段（{len(plans)} 行 {len(all_tasks)} 格）…")
+        oc = cfg.get("ocr_engine") or {}
+        batch_size = max(1, int(oc.get("crop_batch_size", 256)))
+        crop_engine = get_crop_engine()
+        specs2 = [(t["x0"] + 2, t["x1"] - 2, t["y0"] + 2, t["y1"] - 2, 2)
+                  for t in all_tasks]
+        crop_use_det = bool(oc.get("crop_use_det", False))
+        if crop_use_det:
+            res2 = ocr_crop_scored_batch(crop_engine, img, specs2,
+                                         batch_size=batch_size, use_det=True)
+        else:
+            res2 = ocr_crop_scored_batch(crop_engine, img, specs2,
+                                         batch_size=batch_size)
+        needs3 = []
+        for t, (refined, s2) in zip(all_tasks, res2):
+            t["refined"], t["s2"] = refined, s2
+            if refined and refined == t["fallback"]:
+                continue
+            # 空白裁剪格（2x 与 fallback 都为空且无前景）直接短路，不跑 3x
+            if (not refined and not t["fallback"]
+                    and not crop_has_ink(img, t["x0"] + 2, t["x1"] - 2,
+                                         t["y0"] + 2, t["y1"] - 2)):
+                continue
+            needs3.append(t)
+        if needs3:
+            _check_cancel(should_cancel)
+            specs3 = [(t["x0"] + 2, t["x1"] - 2, t["y0"] + 2, t["y1"] - 2, 3)
+                      for t in needs3]
+            if crop_use_det:
+                res3 = ocr_crop_scored_batch(crop_engine, img, specs3,
+                                             batch_size=batch_size, use_det=True)
             else:
-                val, sc, ambiguous = _refine_cell_scored(
-                    get_crop_engine(), img, x0, x1, band, fallback, fb_score, field, cfg)
-                if ambiguous and diag is not None:
-                    diag["ambiguous_cells"] = diag.get("ambiguous_cells", 0) + 1
-                fields[field] = _make_field(field, val, sc, cfg, "ocr")
-                if ambiguous:
-                    downgrade_field(fields[field], cfg, AMBIGUOUS_NOTE)
-            fv = fields[field]
+                res3 = ocr_crop_scored_batch(crop_engine, img, specs3,
+                                             batch_size=batch_size)
+            for t, (second, s3) in zip(needs3, res3):
+                t["second"], t["s3"] = second, s3
+        if progress:
+            progress(f"第 {page} 页/段精识完成（{len(plans)} 行）")
+
+    for plan in plans:
+        fields = plan["fields"]
+        for t in plan["tasks"]:
+            val, sc, ambiguous = _resolve_refined_cell(
+                t["field"], t["refined"], t["s2"], t["fallback"], t["fb_score"],
+                t["second"], t["s3"], cfg)
+            if ambiguous and diag is not None:
+                diag["ambiguous_cells"] = diag.get("ambiguous_cells", 0) + 1
+            fields[t["field"]] = _make_field(t["field"], val, sc, cfg, "ocr")
+            if ambiguous:
+                downgrade_field(fields[t["field"]], cfg, AMBIGUOUS_NOTE)
+            fv = fields[t["field"]]
             if diag is not None and fv.raw.strip() and fv.valid is False:
                 diag["invalid_fields"] = diag.get("invalid_fields", 0) + 1
 
-        confs = [fields[f].confidence for f in ("name", "account", "amount")
-                 if fields.get(f) and fields[f].raw.strip()]
+        cols, col_scores = plan["cols"], plan["col_scores"]
         # 精识后的字段值回写 raw_cols / col_scores：详情面板与后续映射覆盖都看到最终值
         for fld, ci in field_col.items():
             if ci is None or ci >= len(columns):
@@ -351,7 +453,10 @@ def _scan_rows(page, seg, img, bands, intervals, columns, field_col, items,
             if fld in fields:
                 cols[hdr] = fields[fld].raw
                 col_scores[hdr] = fields[fld].confidence
+        confs = [fields[f].confidence for f in ("name", "account", "amount")
+                 if fields.get(f) and fields[f].raw.strip()]
         row_conf = sum(confs) / len(confs) if confs else 0.0
+        band = plan["band"]
         record = Record(
             row_no=0, page=page, fields=fields, source="ocr",
             confidence=row_conf, raw_cols=cols,
@@ -395,7 +500,8 @@ def _extract_scan_image(img, page, cfg, prior=None, diag=None, progress=None, se
     guard_no_whole_long_image(work, cfg, what="RapidOCR")
     items = ocr_items(get_ocr_engine(), work, scale_back=1.0 / scale)
 
-    if len(hlines) >= 3 and len(vlines) >= 4:
+    has_grid = len(hlines) >= 3 and len(vlines) >= 4
+    if has_grid:
         bands = build_bands(hlines)
         intervals = build_intervals(vlines)
     else:
@@ -444,6 +550,7 @@ def _extract_scan_image(img, page, cfg, prior=None, diag=None, progress=None, se
                 progress("本页无表头行，沿用第一页的列定义")
             return _scan_rows(page, seg, img, bands, intervals, columns, field_col,
                               items, first_data_band=0, cfg=cfg, diag=diag,
+                              progress=progress, has_grid=has_grid,
                               should_cancel=should_cancel)
         raise ValueError(
             f"第 {page} 页未能沿用第一页的列定义（列数差异过大：本页 "
@@ -459,6 +566,7 @@ def _extract_scan_image(img, page, cfg, prior=None, diag=None, progress=None, se
     columns, field_col = map_columns(items, bands[header_band], intervals, cfg)
     return _scan_rows(page, seg, img, bands, intervals, columns, field_col,
                       items, first_data_band=header_band + 1, cfg=cfg, diag=diag,
+                      progress=progress, has_grid=has_grid,
                       should_cancel=should_cancel)
 
 

@@ -47,11 +47,11 @@ Tauri 2 桌面壳 (Rust)                         Python sidecar (verifytool serv
 ### 3.3 本地 OCR 主解析（ocr/）
 
 - **引擎**（`ocr/engine.py`）：RapidOCR 双引擎 + `_OCR_LOCK` 串行保护（onnxruntime 会话非线程安全），逐文本框返回内容与置信度。
-  - 全页引擎：PP-OCRv6 det small + rec small（版面定位）；`Det.limit_side_len=736`、`Det.limit_type=max`、`Global.use_preprocess_img=False`；保留默认 cls（PP-OCRv4 mobile）。
-  - 裁剪引擎：det small + **rec PP-OCRv6 medium**（`Rec.model_type=ModelType.MEDIUM`，必须传枚举）；`Global.use_cls=False`，用于单元格精识与二次复核。
+  - 全页引擎：PP-OCRv6 det small + rec small（版面定位/行带 fallback）；`Det.limit_side_len=736`、`Det.limit_type=max`、`Global.use_preprocess_img=False`；保留默认 cls（PP-OCRv4 mobile）。
+  - 裁剪引擎：**rec PP-OCRv6 medium**（`Rec.model_type=ModelType.MEDIUM`，必须传枚举）；默认 `Global.use_det=False`、`Global.use_cls=False`；单行单元格走 `ocr_crop_scored_batch`（内部按 `crop_batch_size` 调 `RapidOCR.recognize_txt`），裁剪前按前景包围盒 + 去表格线/噪点收紧（`_tighten_crop`）；`crop_use_det=True` 时仍可逐格走 det+rec（兼容/对照）。
 - **版面几何**（`ocr/layout.py`）：OpenCV 灰度/二值化、纠偏、水平/垂直投影与表格线检测，定位表头带、列区间、数据行带；无表格线时按 y 聚类成行，并按表头各项 x 中心推列（`intervals_from_header`）；续段沿用上一段列定义（`remap_columns`/`reuse_prior_columns`）。
 - **提取**（`ocr/extract.py`）：
-  - 单元格按 `_refine_cell_scored` 细化（2x 精识；候选不一致时 3x 二次识别）并给出 `(text, score, ambiguous)`；`_pick_cell` 按字段规则择优；逐格置信度取 OCR 分数。
+  - **按需精识**：`_scan_rows` 先收集需要复核的单元格——全页 fallback 为空/低置信（`ocr_engine.fullpage_trust_confidence`，默认 0.90）/字段校验失败/非单文本框或越界，以及有表格线页面的账号列（数字串对全页 small 不稳定，强制裁剪）；其余高置信且校验通过的 fallback 直接采信。待复核格子先整批 2x 精识，仅对「2x 与 fallback 不一致或 2x 为空且有前景」的格子再整批 3x 复核，空白格短路；`_resolve_refined_cell` 保留原 `_pick_cell`/歧义判定/置信度合并语义（`_refine_cell_scored` 为兼容包装），逐格置信度取 OCR 分数。
   - 页/段诊断独立累计：`rows/dropped_rows/non_person_rows/skipped_after_total/remap_dropped/invalid_fields/ambiguous_cells/cross_column_items/errors`。
   - 风险标记（仅扫描单元）：`no_grid`（无表格线且表头/列推导不可靠）、`no_header`（沿用前页列或表头字段 < 2）、`column_risk`（重映射丢列/非法字段比 ≥ 0.2/丢弃+非人员行占比 ≥ 0.2/歧义格占比 ≥ 0.1/跨列重叠 ≥ 2 或 ≥ 5%）、`failed`（errors/terminated）。
   - 容错：每个扫描段/长图段 try/except，失败写入 `errors` 与 `failed_pages` 继续其它段；全部无行时抛 `no_rows_message`；`extract_pdf_headers` 纯本地 OCR。
@@ -87,6 +87,8 @@ Tauri 2 桌面壳 (Rust)                         Python sidecar (verifytool serv
 thresholds: { confidence_low: 0.80, confidence_warn: 0.60, ocr_header_fuzzy: 0.45, ocr_header_strong: 0.90,
               ocr_fullpage_max_side: 2200, ocr_image_max_side: 6000, ocr_image_assume_dpi: 300 }
 limits:     { long_image: { max_height: 4500, max_aspect_ratio: 2.2, overlap: 96, segment_max_side: 2000 } }
+ocr_engine: { fullpage_det_limit_side: 736, fullpage_det_limit_type: max, crop_use_det: false,
+              crop_batch_size: 1, crop_rec_batch_num: 8, fullpage_trust_confidence: 0.90 }
 inference:  { sample_rows: 200, min_pair_score: 0.55, auto_confidence: 0.55, ... }
 ```
 
@@ -121,7 +123,7 @@ inference:  { sample_rows: 200, min_pair_score: 0.55, auto_confidence: 0.55, ...
 
 ## 7. 关键决策与权衡
 
-1. **本地 OCR 唯一路径**：RapidOCR PP-OCRv6 + OpenCV 版面几何离线、快、逐格置信度；全页 small 负责版面定位，裁剪 rec medium 提升单元格精识（评测：真实截图 122 条三字段 100%、CER 0；耗时 +50%、内存 +52MB、模型 +53MB）。
+1. **本地 OCR 唯一路径**：RapidOCR PP-OCRv6 + OpenCV 版面几何离线、逐格置信度；全页 small 负责版面定位，单元格按需裁剪 rec medium 精识（真实截图 122 条三字段 100%、CER 0，冷启动约 78–83s；优化前约 288–346s；2 页扫描 PDF 32/32，约 54–71s）。
 2. **风险不静默通过**：无表格线/无表头/列风险/失败页与歧义单元格的 OCR 字段由本地质量守卫降级 0.60 并带「已降级待确认」note，匹配层进入「待确认」队列；不依赖外部模型。
 3. **纯本地映射推断**：表头别名 + 内容特征 + 两侧同值交集 + 表头回退 + 人工手动覆盖；低置信槽位不再调用模型。
 4. **缓存按整份 cfg 失效**：阈值或 OCR 参数变化会重新提取；缓存存确定性 Extraction 的深拷贝。

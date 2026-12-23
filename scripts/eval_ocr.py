@@ -8,8 +8,8 @@
 真值来源：xls 首个 sheet，自动识别表头中的 收款方账号 / 收款方名称 / 金额 列
 （也支持 --gt-cols 显式指定列名，如 account=收款方银行账号,name=收款方账户名称,amount=支付金额）。
 
-指标：字段完全匹配率、字符错误率 CER、低置信字段数、缺失行数；全页耗时、单段耗时、单格耗时；
-以及进程峰值内存。
+指标：字段完全匹配率、字符错误率 CER、低置信字段数、缺失行数；全页 OCR 耗时/次数、
+裁剪请求数（2x/3x 分项）/批次数/耗时；以及进程峰值内存。
 """
 from __future__ import annotations
 
@@ -112,17 +112,12 @@ def load_gt(path: str, cols: dict | None = None) -> list[dict]:
 
 
 def build_engine(crop_mode: bool, overrides: dict, model_root: str):
+    import verifytool.ocr.engine as E
     from rapidocr import RapidOCR
 
-    params = {
-        "Det.limit_side_len": 736,
-        "Det.limit_type": "max",
-        "Global.use_preprocess_img": False,
-        "Global.log_level": "warning",
-        "Global.model_root_dir": model_root,
-    }
-    if crop_mode:
-        params["Global.use_cls"] = False
+    # 以生产默认引擎参数为起点，再叠加评测覆盖项
+    params = E._engine_params(crop_mode)
+    params["Global.model_root_dir"] = model_root
     params.update(overrides or {})
     return RapidOCR(params=params)
 
@@ -141,9 +136,13 @@ def main():
     from rapidocr.utils.typings import LangRec, ModelType, OCRVersion
 
     variants = {
-        # baseline 显式固定裁剪 rec small，避免随生产默认（已升级 medium）漂移
-        "baseline": {"crop": {"Rec.model_type": ModelType.SMALL}},
+        # baseline 对照：显式还原旧裁剪引擎（det 开启 + rec small）
+        "baseline": {"crop": {"Rec.model_type": ModelType.SMALL, "Global.use_det": True}},
+        # 生产默认：裁剪 det 关闭 + rec medium + 批处理
         "crop_rec_medium": {"crop": {"Rec.model_type": ModelType.MEDIUM}},
+        "crop_rec_medium_det_on": {"crop": {"Rec.model_type": ModelType.MEDIUM,
+                                            "Global.use_det": True}},
+        "crop_rec_small": {"crop": {"Rec.model_type": ModelType.SMALL}},
         "crop_det_rec_medium": {"crop": {"Det.model_type": ModelType.MEDIUM,
                                          "Rec.model_type": ModelType.MEDIUM}},
         "crop_rec_v5_server": {"crop": {"Rec.ocr_version": OCRVersion.PPOCRV5,
@@ -172,16 +171,31 @@ def main():
         X.get_ocr_engine = lambda: full_eng
 
     # ---- 计时打桩 ----
-    timers = {"crop": [], "seg": []}
-    orig_crop = X.ocr_crop_scored
+    timers = {
+        "crop": [], "crop_batch": [], "seg": [], "fullpage": [],
+        "crop_requests": 0, "crop_2x": 0, "crop_3x": 0,
+        "crop_2x_s": 0.0, "crop_3x_s": 0.0,
+    }
+    orig_batch = X.ocr_crop_scored_batch
     orig_seg = X._extract_scan_image
+    orig_items = X.ocr_items
 
-    def crop_proxy(*a, **kw):
+    def batch_proxy(engine, img, specs, batch_size=None):
         t0 = time.perf_counter()
         try:
-            return orig_crop(*a, **kw)
+            return orig_batch(engine, img, specs, batch_size=batch_size)
         finally:
-            timers["crop"].append(time.perf_counter() - t0)
+            dt = time.perf_counter() - t0
+            timers["crop_batch"].append(dt)
+            timers["crop_requests"] += len(specs)
+            scales = {s[4] if len(s) > 4 else 1 for s in specs}
+            if scales == {2}:
+                timers["crop_2x"] += len(specs)
+                timers["crop_2x_s"] += dt
+            elif scales == {3}:
+                timers["crop_3x"] += len(specs)
+                timers["crop_3x_s"] += dt
+            timers["crop"].append(dt)
 
     def seg_proxy(*a, **kw):
         t0 = time.perf_counter()
@@ -190,25 +204,43 @@ def main():
         finally:
             timers["seg"].append(time.perf_counter() - t0)
 
-    X.ocr_crop_scored = crop_proxy
+    def items_proxy(engine, img, scale_back=1.0):
+        t0 = time.perf_counter()
+        try:
+            return orig_items(engine, img, scale_back=scale_back)
+        finally:
+            timers["fullpage"].append(time.perf_counter() - t0)
+
+    X.ocr_crop_scored_batch = batch_proxy
     X._extract_scan_image = seg_proxy
+    X.ocr_items = items_proxy
 
     runs = []
     for i in range(args.runs):
-        timers["crop"].clear()
-        timers["seg"].clear()
+        for k in ("crop", "crop_batch", "seg", "fullpage"):
+            timers[k].clear()
+        timers.update({"crop_requests": 0, "crop_2x": 0, "crop_3x": 0,
+                       "crop_2x_s": 0.0, "crop_3x_s": 0.0})
         service.clear_extract_cache()
         t0 = time.perf_counter()
         ext = service.extract_file(args.image, use_cache=False)
         total = time.perf_counter() - t0
+        batches = timers["crop_batch"]
         runs.append({
             "run": i + 1,
             "total_s": round(total, 2),
             "segments_s": [round(x, 2) for x in timers["seg"]],
-            "crop_calls": len(timers["crop"]),
+            "fullpage_calls": len(timers["fullpage"]),
+            "fullpage_s": round(sum(timers["fullpage"]), 2),
+            "crop_batch_calls": len(batches),
+            "crop_requests": timers["crop_requests"],
+            "crop_2x_requests": timers["crop_2x"],
+            "crop_3x_requests": timers["crop_3x"],
             "crop_total_s": round(sum(timers["crop"]), 2),
-            "crop_median_ms": round(statistics.median(timers["crop"]) * 1000, 1) if timers["crop"] else 0,
-            "crop_p95_ms": round(sorted(timers["crop"])[int(len(timers["crop"]) * 0.95)] * 1000, 1) if timers["crop"] else 0,
+            "crop_2x_s": round(timers["crop_2x_s"], 2),
+            "crop_3x_s": round(timers["crop_3x_s"], 2),
+            "crop_batch_median_ms": round(statistics.median(batches) * 1000, 1) if batches else 0,
+            "crop_batch_p95_ms": round(sorted(batches)[int(len(batches) * 0.95)] * 1000, 1) if batches else 0,
         })
 
     # ---- 准确率 ----
