@@ -119,8 +119,8 @@ npm run tauri:dev
 # 仅用户级 NSIS 安装包（安装到 %LOCALAPPDATA%\通用核对工具，无需管理员）
 D:\python.exe -X utf8 scripts\build_sidecar.py        # PyInstaller onedir（含本地 OCR 模型与依赖，约 350MB）
 D:\python.exe -X utf8 scripts\build_release.py --notes "更新说明"
-#   → sidecar + 前端 + tauri build(nsis) + SHA256SUMS + ed25519 签名 latest.json，产物在 release/v3.1.1/
-D:\python.exe -X utf8 scripts\publish_release.py --version 3.1.1   # gh 发布到私有仓库 LXH-coding/verifytool-v3
+#   → sidecar + 前端 + tauri build(nsis) + SHA256SUMS + ed25519 签名 latest.json，产物在 release/v3.1.2/
+D:\python.exe -X utf8 scripts\publish_release.py --version 3.1.2   # gh 发布到私有仓库 LXH-coding/verifytool-v3
 D:\python.exe -X utf8 scripts\verify_package.py                   # 校验发布产物/静默安装/签名/OCR 依赖与 sidecar 冒烟
 node scripts\check_webview.mjs                                    # 真机 WebView2 CDP 验证
 ```
