@@ -327,9 +327,51 @@ def _scan_rows(page, seg, img, bands, intervals, columns, field_col, items,
                 diag["repeat_headers"] = diag.get("repeat_headers", 0) + 1
             continue
 
+        # 跨列粘连框（如“账号+开户行”连成一条长文本框）：按涉及的列区间分别裁剪精识，
+        # 拆成列内独立文本框替换原粘连框，避免全页 fallback 取整串把字段吞串、并误标整页风险。
+        cross_boxes = []
+        for it in list(band_items):
+            w = max(1.0, float(it["x1"]) - float(it["x0"]))
+            hits = []
+            for ci, (ix0, ix1) in enumerate(intervals):
+                cw = max(1.0, float(ix1) - float(ix0))
+                ov = min(float(it["x1"]), float(ix1)) - max(float(it["x0"]), float(ix0))
+                if ov >= 0.2 * w and ov >= 0.35 * min(w, cw):
+                    hits.append(ci)
+            if len(hits) >= 2:
+                cross_boxes.append((it, hits))
+
+        band_field_items = list(items)
+        resolved_boxes = 0
+        for it, hit_cis in cross_boxes:
+            if img is None:
+                continue
+            col_texts, col_sc = {}, {}
+            for ci in hit_cis:
+                x0, x1 = intervals[ci]
+                if crop_has_ink(img, x0 + 2, x1 - 2, band[0] + 2, band[1] - 2):
+                    t, s = ocr_crop_scored(get_crop_engine(), img, x0 + 2, x1 - 2,
+                                           band[0] + 2, band[1] - 2, scale=2)
+                else:
+                    t, s = "", 0.0
+                col_texts[ci] = t
+                col_sc[ci] = s
+            band_field_items = [x for x in band_field_items if x is not it]
+            for ci in hit_cis:
+                band_field_items.append({
+                    "x0": intervals[ci][0], "x1": intervals[ci][1],
+                    "y0": band[0], "y1": band[1],
+                    "cx": (intervals[ci][0] + intervals[ci][1]) / 2,
+                    "cy": (band[0] + band[1]) / 2,
+                    "text": col_texts[ci], "score": col_sc[ci],
+                })
+            resolved_boxes += 1
+        if resolved_boxes:
+            items = band_field_items
+            band_items = [it for it in band_field_items if band[0] <= it["cy"] <= band[1]]
+
         if diag is not None:
-            # 串列风险：单个 OCR 文本框与 ≥2 个列区间各显著重叠（需同时占框宽与列宽的一定比例，
-            # 避免单元格文字框轻微越线被误判为串列）
+            # 串列风险：未能消解的跨列重叠框才计入；已通过按列裁剪消解的不连坐整页
             for it in band_items:
                 w = max(1.0, float(it["x1"]) - float(it["x0"]))
                 hit = 0
