@@ -1082,6 +1082,34 @@ def main():
           and all(d.get("mismatch") is False for d in res_eq.items[0].diff_fields.values()),
           str(res_eq.items[0].diff_fields))
 
+    # 粘连框经裁剪拆解后不触发整页跨列风险连坐
+    orig_crop_f = ox.ocr_crop_scored
+    orig_ink_f = ox.crop_has_ink
+    try:
+        ox.crop_has_ink = lambda *a, **k: True
+        ox.ocr_crop_scored = lambda eng, im, x0, x1, y0, y1, scale=2: (
+            ("6226090100262290", 0.99) if x1 - x0 < 180 else ("开户行名", 0.99))
+        b_rows = [(0, 40), (40, 80)]
+        iv3 = [(0, 100), (100, 250), (250, 500), (500, 650)]
+        cols4 = [{"idx": i, "interval": iv3[i], "header": h} for i, h in enumerate(["序号", "账号", "开户行", "金额"])]
+        items_c = [
+            {"x0": 10, "x1": 40, "y0": 45, "y1": 70, "cx": 25, "cy": 58, "text": "1", "score": 0.95},
+            {"x0": 110, "x1": 260, "y0": 45, "y1": 70, "cx": 185, "cy": 58,
+             "text": "6226090100262290开户行名", "score": 0.95},
+            {"x0": 515, "x1": 600, "y0": 45, "y1": 70, "cx": 558, "cy": 58, "text": "100.00", "score": 0.95},
+        ]
+        d_c = ox._new_scan_diag()
+        rows_c, _t, _c, _f = ox._scan_rows(
+            1, 1, np.full((100, 700, 3), 255, dtype=np.uint8), b_rows, iv3,
+            cols4, {"seq": 0, "account": 1, "amount": 3}, items_c, 1, cfg, d_c)
+        check("跨列粘连框按列裁剪拆解后不计入 cross_column_items（不连坐整页降级）",
+              d_c["cross_column_items"] == 0 and len(rows_c) == 1
+              and rows_c[0].fields["account"].raw == "6226090100262290",
+              f"{d_c['cross_column_items']} {d_c}")
+    finally:
+        ox.ocr_crop_scored = orig_crop_f
+        ox.crop_has_ink = orig_ink_f
+
     print(f"\n共 {len(OK) + len(FAILED)} 项，通过 {len(OK)} 项")
     if FAILED:
         print("失败：", "；".join(FAILED))
