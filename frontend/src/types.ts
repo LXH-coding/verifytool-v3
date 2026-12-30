@@ -50,6 +50,7 @@ export type FieldDiff = {
   file1: FieldValue;
   file2: FieldValue;
   low_confidence: boolean;
+  mismatch?: boolean;
   reason: string;
 };
 

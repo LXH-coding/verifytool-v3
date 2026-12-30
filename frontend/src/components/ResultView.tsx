@@ -234,37 +234,37 @@ export default function ResultView({
                     <td className="num">{rowNo}</td>
                     <td>
                       <FieldCell
-                        fv={r1?.fields?.name} diff={!!it.diff_fields?.name}
+                        fv={r1?.fields?.name} diff={it.diff_fields?.name?.mismatch !== false && !!it.diff_fields?.name}
                         low={!!it.diff_fields?.name?.low_confidence}
                       />
                     </td>
                     <td>
                       <FieldCell
-                        fv={r2?.fields?.name} diff={!!it.diff_fields?.name}
+                        fv={r2?.fields?.name} diff={it.diff_fields?.name?.mismatch !== false && !!it.diff_fields?.name}
                         low={!!it.diff_fields?.name?.low_confidence} missing={noFile2}
                       />
                     </td>
                     <td className="mono">
                       <FieldCell
-                        fv={r1?.fields?.account} diff={!!it.diff_fields?.account}
+                        fv={r1?.fields?.account} diff={it.diff_fields?.account?.mismatch !== false && !!it.diff_fields?.account}
                         low={!!it.diff_fields?.account?.low_confidence}
                       />
                     </td>
                     <td className="mono">
                       <FieldCell
-                        fv={r2?.fields?.account} diff={!!it.diff_fields?.account}
+                        fv={r2?.fields?.account} diff={it.diff_fields?.account?.mismatch !== false && !!it.diff_fields?.account}
                         low={!!it.diff_fields?.account?.low_confidence} missing={noFile2}
                       />
                     </td>
                     <td className="num">
                       <FieldCell
-                        fv={r1?.fields?.amount} diff={!!it.diff_fields?.amount}
+                        fv={r1?.fields?.amount} diff={it.diff_fields?.amount?.mismatch !== false && !!it.diff_fields?.amount}
                         low={!!it.diff_fields?.amount?.low_confidence}
                       />
                     </td>
                     <td className="num">
                       <FieldCell
-                        fv={r2?.fields?.amount} diff={!!it.diff_fields?.amount}
+                        fv={r2?.fields?.amount} diff={it.diff_fields?.amount?.mismatch !== false && !!it.diff_fields?.amount}
                         low={!!it.diff_fields?.amount?.low_confidence} missing={noFile2}
                       />
                     </td>

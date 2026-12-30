@@ -1024,6 +1024,64 @@ def main():
         ox.ocr_header_cell_scored = orig_hdr
         ox.get_crop_engine = orig_getcrop
 
+    print("[21] 截图行锚点切行带 / 多行表头合并 / 模板说明行过滤 / 一致不误标 ≠")
+    from verifytool.ocr.layout import anchor_bands_from_column, intervals_from_header, fallback_grid
+    from verifytool.extractors.rule_extractor import _is_template_meta_row
+    hdr_split = [
+        {"x0": 100, "x1": 150, "y0": 10, "y1": 22, "cx": 125, "cy": 16, "text": "员工姓"},
+        {"x0": 112, "x1": 138, "y0": 24, "y1": 36, "cx": 125, "cy": 30, "text": "名"},
+        {"x0": 200, "x1": 240, "y0": 12, "y1": 34, "cx": 220, "cy": 23, "text": "账号"},
+        {"x0": 300, "x1": 340, "y0": 12, "y1": 34, "cx": 320, "cy": 23, "text": "金额"},
+    ]
+    iv_h = intervals_from_header(hdr_split, 400)
+    check("多行折行表头合并为一个列区间（不被拆成两列）",
+          len(iv_h) == 3 and iv_h[0][0] <= 125 <= iv_h[0][1] and iv_h[1][0] <= 220 <= iv_h[1][1],
+          str(iv_h))
+
+    # 多行字段（提交时间上下两行）场景：链式聚类会串行，账号锚点应切出完整 8 行互不重叠
+    syn_items = []
+    for r in range(8):
+        yc = 60 + r * 34
+        syn_items.append({"x0": 10, "x1": 30, "y0": yc - 8, "y1": yc + 8, "cx": 20, "cy": yc, "text": str(r + 1)})
+        syn_items.append({"x0": 110, "x1": 210, "y0": yc - 8, "y1": yc + 8, "cx": 160, "cy": yc, "text": f"62284806266957{r:05d}"[:19]})
+        syn_items.append({"x0": 200, "x1": 230, "y0": yc - 8, "y1": yc + 8, "cx": 215, "cy": yc, "text": "张三"})
+        syn_items.append({"x0": 220, "x1": 290, "y0": yc - 10, "y1": yc, "cx": 255, "cy": yc - 5, "text": "2026-12-30"})
+        syn_items.append({"x0": 220, "x1": 290, "y0": yc, "y1": yc + 10, "cx": 255, "cy": yc + 5, "text": "09:26:00"})
+        syn_items.append({"x0": 300, "x1": 340, "y0": yc - 8, "y1": yc + 8, "cx": 320, "cy": yc, "text": "100.00"})
+    ab = anchor_bands_from_column(syn_items, (0, 40), (110, 210), 400)
+    overlap = any(ab[i][1] > ab[i + 1][0] for i in range(len(ab) - 1))
+    fb_bands, _, _ = fallback_grid(syn_items)
+    fb_overlap = any(fb_bands[i][1] > fb_bands[i + 1][0] for i in range(len(fb_bands) - 1))
+    check("账号行锚点切出 8 个互不重叠行带，fallback_grid 也不重叠",
+          len(ab) == 8 and not overlap and not fb_overlap,
+          f"anchor={len(ab)} fb={len(fb_bands)}")
+
+    # 模板说明行 / 示例行过滤
+    fcol = {"name": 4, "account": 3, "amount": 8, "seq": 0}
+    hdrs_t = ["序号", "* 资金预算编号", "* 付款方银行账号", "* 收款方银行账号",
+              "* 收款方账户名称", "* 收款方开户行名称", "行别", "支付类型", "* 支付金额"]
+    meta_vals = ["", "", "", "必填项：\n填写收款方账号", "必填项：\n填写账户名称",
+                 "必填项：", "必填项：", "必填项：", "必填项：\n填写支付金额"]
+    check("模板说明行与示例行不计入数据行，真实数据行保留",
+          _is_template_meta_row(meta_vals, hdrs_t, fcol, cfg)
+          and _is_template_meta_row(["说明"] + meta_vals[1:], hdrs_t, fcol, cfg)
+          and _is_template_meta_row(["示例（示例数据勿删）", "ZJYS", "1111", "22222222", "第一建设公司", "x", "y", "z", "50,000"][:9], hdrs_t, fcol, cfg)
+          and not _is_template_meta_row(["1", "YS", "1305", "6214833416345448", "王冠", "银行", "他行", "对外", "13770"], hdrs_t, fcol, cfg),
+          "meta filter")
+
+    # 低置信但值一致：mismatch=False（前端不画红 ≠）
+    from verifytool.matching.matcher import compare_extractions as _cmp_ext
+    r_eq1 = _rec("张三", "6226090100262290", "100.00", 0.6, source="ocr")
+    for fv in r_eq1.fields.values():
+        fv.notes = ["本地 OCR 风险页（column_risk）未经复核，已降级待确认"]
+    r_eq2 = _rec("张三", "6226090100262290", "100.00", 1.0)
+    res_eq = _cmp_ext(_ext([r_eq1], source="ocr"), _ext([r_eq2]), record_key=["account"])
+    check("值一致但因风险页降级待确认时 diff_fields.mismatch=False",
+          res_eq.items[0].status == "pending"
+          and res_eq.items[0].diff_fields
+          and all(d.get("mismatch") is False for d in res_eq.items[0].diff_fields.values()),
+          str(res_eq.items[0].diff_fields))
+
     print(f"\n共 {len(OK) + len(FAILED)} 项，通过 {len(OK)} 项")
     if FAILED:
         print("失败：", "；".join(FAILED))
