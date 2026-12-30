@@ -4508,7 +4508,7 @@ dependencies = [
 
 [[package]]
 name = "webkit2gtk"
-version = "3.1.1"
+version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "96c626604de3cf25b809e97bdb771509428fbfa6f0b9ed45ef2e8eacedeee3c8"
 dependencies = [
@@ -4532,7 +4532,7 @@ dependencies = [
 
 [[package]]
 name = "webkit2gtk-sys"
-version = "3.1.1"
+version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "99707dd86d56ab2cc7a35b083220067d28f293194f349df3afc92427f230a95b"
 dependencies = [
