@@ -1,7 +1,7 @@
 """v3 发布产物与 NSIS 安装校验（含本地 OCR 依赖与冻结 sidecar 冒烟）。
 
 用法：
-    python scripts/verify_package.py [--release-dir release/v3.1.0] [--no-install]
+    python scripts/verify_package.py [--release-dir release/v3.1.1] [--no-install]
 
 校验项：
 1. 发布目录含 `*-setup.exe`、`SHA256SUMS`、`latest.json`；
@@ -12,7 +12,7 @@
    并确认冻结 sidecar 包含本地 OCR 依赖
    （rapidocr/onnxruntime/cv2/numpy）与 rapidocr 模型文件（PP-OCRv6_det_small.onnx /
    PP-OCRv6_rec_small.onnx / PP-OCRv6_rec_medium.onnx / ch_ppocr_mobile_v2.0_cls_mobile.onnx）；
-5. 运行冻结 sidecar：ping 返回 tauri.conf.json 版本（3.1.0）；
+5. 运行冻结 sidecar：ping 返回 tauri.conf.json 版本（3.1.1）；
 6. 运行静默卸载并清理临时目录。
 """
 from __future__ import annotations

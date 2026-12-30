@@ -79,12 +79,12 @@ gh secret set UPDATE_DEFAULTS_JSON --repo LXH-coding/verifytool-v3 < src-tauri/r
 
 ### 3.1 本地发布（推荐流程）
 
-1. 修改版本号（保持一致，当前版本 3.1.0）：`src-tauri/tauri.conf.json`（version + 窗口标题）、`src-tauri/Cargo.toml`（及 `Cargo.lock` 的 `verifytool` 包）、`package.json`、`package-lock.json`、`frontend/package.json`、`frontend/package-lock.json`、`core/pyproject.toml`、`core/src/verifytool/__init__.py`、`core/src/verifytool/rpc/server.py` 的 `VERSION`、`core/tests/test_rpc_protocol.py`（ping 版本断言 `3.1.0`）、前端 mock 常量（`api.ts`/`App.tsx`）、`scripts/check_webview.mjs`（`pong.version`/`info.version` 断言 `3.1.0`）；
+1. 修改版本号（保持一致，当前版本 3.1.1）：`src-tauri/tauri.conf.json`（version + 窗口标题）、`src-tauri/Cargo.toml`（及 `Cargo.lock` 的 `verifytool` 包）、`package.json`、`package-lock.json`、`frontend/package.json`、`frontend/package-lock.json`、`core/pyproject.toml`、`core/src/verifytool/__init__.py`、`core/src/verifytool/rpc/server.py` 的 `VERSION`、`core/tests/test_rpc_protocol.py`（ping 版本断言 `3.1.1`）、前端 mock 常量（`api.ts`/`App.tsx`）、`scripts/check_webview.mjs`（`pong.version`/`info.version` 断言 `3.1.1`）；
 2. 提交并推送；
 3. 构建 + 签名：
 
 ```bash
-python scripts/build_release.py --notes "v3.1.0 更新说明..."   # 产物在 release/v3.1.0/
+python scripts/build_release.py --notes "v3.1.1 更新说明..."   # 产物在 release/v3.1.1/
 ```
 
    - 依次执行：`scripts/build_sidecar.py`（PyInstaller onedir）→ 前端 `tsc -b && vite build` → `tauri build`（仅 `nsis`，`installMode=currentUser`）→ 复制 `*-setup.exe` 到 `release/v<version>/` → 生成 `SHA256SUMS` → 生成并自检 `latest.json`；
@@ -92,10 +92,10 @@ python scripts/build_release.py --notes "v3.1.0 更新说明..."   # 产物在 r
 4. 发布到私有 GitHub Releases：
 
 ```bash
-python scripts/publish_release.py --version 3.1.0 --repo LXH-coding/verifytool-v3
+python scripts/publish_release.py --version 3.1.1 --repo LXH-coding/verifytool-v3
 ```
 
-   - 首次创建 tag `v3.1.0` 的 Release 并标记 latest；已存在则 `--clobber` 覆盖资产并更新说明。
+   - 首次创建 tag `v3.1.1` 的 Release 并标记 latest；已存在则 `--clobber` 覆盖资产并更新说明。
 
 ### 3.2 GitHub Actions（仅手动兜底）
 
@@ -108,11 +108,11 @@ python scripts/publish_release.py --version 3.1.0 --repo LXH-coding/verifytool-v
 
 ```json
 {
-  "version": "3.1.0",
+  "version": "3.1.1",
   "notes": "更新说明",
   "published_at": "2026-12-21T10:00:00Z",
-  "url": "https://github.com/<owner>/<repo>/releases/download/v3.1.0/<urlencoded-filename>",
-  "html_url": "https://github.com/<owner>/<repo>/releases/tag/v3.1.0",
+  "url": "https://github.com/<owner>/<repo>/releases/download/v3.1.1/<urlencoded-filename>",
+  "html_url": "https://github.com/<owner>/<repo>/releases/tag/v3.1.1",
   "assets": {
     "<filename>": {
       "url": "...", "github": "...", "size": 123456789, "sha256": "<64hex>"
@@ -120,7 +120,7 @@ python scripts/publish_release.py --version 3.1.0 --repo LXH-coding/verifytool-v
   },
   "signed": {
     "sums": "<sha256>  <filename>\n",
-    "sig": "<base64 ed25519 over 'app release 3.1.0\\n' + sums>"
+    "sig": "<base64 ed25519 over 'app release 3.1.1\\n' + sums>"
   }
 }
 ```
@@ -135,7 +135,7 @@ python scripts/publish_release.py --version 3.1.0 --repo LXH-coding/verifytool-v
 | 验签失败 / 缺 `signed` / 版本不一致 / 资产哈希与签名清单不符 | 客户端拒绝该 Feed（状态 `error`，显示可操作错误）；不下载、不安装 |
 | 下载中断 / SHA-256 不一致 | 删除 `.part`/安装包，状态 `error`；重新点击「下载并安装」 |
 | 静默安装失败 / 新 exe 未就位 | 更新助手自动回滚：删除新目录 → `.old` 还原 → 重启旧版本；`logs/update.log` 有记录 |
-| 升级后需要退回旧版 | 发布一个更高版本号（如 `3.1.0`）指向修复包；客户端**拒绝降级**（`latest <= current` 视为已是最新）。手工回退：卸载后安装旧版安装包即可（用户数据在 `%APPDATA%\com.verifytool.desktop` 保留） |
+| 升级后需要退回旧版 | 发布一个更高版本号（如 `3.1.1`）指向修复包；客户端**拒绝降级**（`latest <= current` 视为已是最新）。手工回退：卸载后安装旧版安装包即可（用户数据在 `%APPDATA%\com.verifytool.desktop` 保留） |
 | 残留 `.old` / 临时文件 | 下次更新助手在备份前清理 `<安装目录>.old`；`%TEMP%\verifytool-update*` 可手工清理 |
 | 更新后数据丢失排查 | 确认数据目录为 `%APPDATA%\com.verifytool.desktop`（不是安装目录）；检查 `logs/update.log`、`logs/sidecar.log` |
 
@@ -146,7 +146,7 @@ python scripts/publish_release.py --version 3.1.0 --repo LXH-coding/verifytool-v
 1. 任选端口启动静态文件服务（或直接 `file://` 不支持，请用 HTTP）：
 
 ```bash
-cd release/v3.1.0 && python -m http.server 8765
+cd release/v3.1.1 && python -m http.server 8765
 ```
 
 2. 启动被测程序（开发态或已安装版）时设置环境变量，覆盖内置更新源：
@@ -166,7 +166,7 @@ VERIFYTOOL_UPDATE_FEED=http://127.0.0.1:8765/latest.json "<安装目录>/通用�
 | 改动 `latest.json` 的 `notes` / `version` / `assets` 但不重签 | 验签失败，拒绝更新 |
 | 替换安装包为同版本不同内容（不改 `signed.sums`） | 下载后 SHA-256 不一致，删除并拒绝 |
 | 把 Feed 版本改成低于当前版本（如 3.0.0 的客户端配 2.9.9 Feed） | 「已是最新版本」，不提示更新 |
-| 把 Feed 版本改成 3.1.0 但资产文件名不在签名清单 | 拒绝更新（签名清单未覆盖安装包） |
+| 把 Feed 版本改成 3.1.1 但资产文件名不在签名清单 | 拒绝更新（签名清单未覆盖安装包） |
 | 静默安装包损坏 / 缺失 exe | 更新助手回滚 `.old` 并重启旧版本 |
 
 ## 6. 环境变量（调试/测试）

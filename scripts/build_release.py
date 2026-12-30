@@ -3,7 +3,7 @@
 用法（仓库根目录）：
     python scripts/build_release.py [--notes "更新说明"] [--notes-file notes.md]
                                     [--skip-sidecar] [--skip-frontend] [--skip-tauri]
-                                    [--installer <已有安装包路径>] [--out-dir release/v3.1.0]
+                                    [--installer <已有安装包路径>] [--out-dir release/v3.1.1]
                                     [--repo owner/name] [--key .secrets/update_ed25519_private.pem]
 
 产物（默认 `release/v<version>/`）：
