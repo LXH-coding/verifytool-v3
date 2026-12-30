@@ -960,6 +960,70 @@ def main():
         ox.crop_has_ink = orig_ink
         ox.fuzzy_match = orig_fuzzy
 
+    print("[20] 表头单元格精识归位 + 串列风险边界")
+    orig_hdr = ox.ocr_header_cell_scored
+    orig_getcrop = ox.get_crop_engine
+    try:
+        ox.get_crop_engine = lambda: None
+        ox.ocr_header_cell_scored = lambda engine, img, x0, x1, y0, y1, scale=2: (
+            "员工姓名" if x0 == 100 else ("金额" if x0 == 200 else "姓名"), 0.99)
+        band = (0, 40)
+        intervals = [(0, 100), (100, 200), (200, 300)]
+        items = [
+            {"x0": 5, "x1": 90, "y0": 5, "y1": 30, "cx": 45, "cy": 18,
+             "text": "姓名", "score": 0.9},
+            {"x0": 150, "x1": 180, "y0": 5, "y1": 20, "cx": 165, "cy": 12,
+             "text": "员", "score": 0.8},
+            {"x0": 150, "x1": 180, "y0": 20, "y1": 35, "cx": 165, "cy": 28,
+             "text": "工姓", "score": 0.8},
+            {"x0": 210, "x1": 260, "y0": 5, "y1": 30, "cx": 235, "cy": 18,
+             "text": "金额", "score": 0.9},
+        ]
+        refined = ox._refine_header_cells(items, None, band, intervals, cfg)
+        cols, fc = ox.map_columns(refined, band, intervals, cfg)
+        check("断行表头精识合成单框并归位到正确列",
+              [c["header"] for c in cols] == ["姓名", "员工姓名", "金额"]
+              and fc["name"] == 1 and fc["amount"] == 2,
+              f"{[c['header'] for c in cols]} {fc}")
+
+        ox.get_crop_engine = lambda: None
+
+        def _same_cols(engine, img, specs, batch_size=None):
+            out = []
+            for x0, x1, y0, y1, scale in specs:
+                cx = (x0 + x1) / 2
+                out.append(("张三", 0.95) if cx < 100 else
+                           (("6226090100262290", 0.95) if cx < 200 else ("100.00", 0.95)))
+            return out
+
+        ox.ocr_crop_scored_batch = _same_cols
+        columns = [{"idx": 0, "interval": (0, 100), "header": "姓名"},
+                   {"idx": 1, "interval": (100, 200), "header": "账号"},
+                   {"idx": 2, "interval": (200, 300), "header": "金额"}]
+        field_col = {"name": 0, "account": 1, "amount": 2}
+        slight = [
+            {"x0": 5, "x1": 115, "y0": 5, "y1": 30, "cx": 60, "cy": 18,
+             "text": "张三", "score": 0.95},
+            {"x0": 110, "x1": 190, "y0": 5, "y1": 30, "cx": 150, "cy": 18,
+             "text": "6226090100262290", "score": 0.95},
+            {"x0": 210, "x1": 260, "y0": 5, "y1": 30, "cx": 235, "cy": 18,
+             "text": "100.00", "score": 0.95},
+        ]
+        diag_a = ox._new_scan_diag()
+        ox._scan_rows(1, 1, None, [(0, 40)], intervals, columns, field_col,
+                      slight, 0, cfg, diag_a)
+        strong = [dict(it) for it in slight]
+        strong[0].update({"x0": 5, "x1": 140, "cx": 72})
+        diag_b = ox._new_scan_diag()
+        ox._scan_rows(1, 1, None, [(0, 40)], intervals, columns, field_col,
+                      strong, 0, cfg, diag_b)
+        check("轻微越线的单元格不误判串列；跨两列显著重叠才计入串列风险",
+              diag_a["cross_column_items"] == 0 and diag_b["cross_column_items"] == 1,
+              f"{diag_a['cross_column_items']} / {diag_b['cross_column_items']}")
+    finally:
+        ox.ocr_header_cell_scored = orig_hdr
+        ox.get_crop_engine = orig_getcrop
+
     print(f"\n共 {len(OK) + len(FAILED)} 项，通过 {len(OK)} 项")
     if FAILED:
         print("失败：", "；".join(FAILED))

@@ -271,6 +271,25 @@ def crop_has_ink(img, x0, x1, y0, y1) -> bool:
     return _crop_has_ink(_crop_region(img, x0, x1, y0, y1, 1))
 
 
+def ocr_header_cell_scored(engine, img, x0, x1, y0, y1, scale: float = 2):
+    """表头单元格 det+rec 精识（多行/断行表头用），返回 (text, score)。"""
+    crop = _crop_region(img, x0, x1, y0, y1, scale)
+    if crop is None or not _crop_has_ink(crop):
+        return "", 0.0
+    if _engine_det_enabled(engine):
+        return _rec_with_det(engine, crop)
+    res, _ = _infer(engine, crop, use_det=True)
+    if not res:
+        return "", 0.0
+    parts = sorted(res, key=lambda r: min(p[0] for p in r[0]))
+    text = clean_ocr_text("".join(t for _, t, _ in parts))
+    if not text:
+        return "", 0.0
+    total_len = sum(len(t) for _, t, _ in parts) or 1
+    conf = sum(float(s) * len(t) for _, t, s in parts) / total_len
+    return text, float(conf)
+
+
 def ocr_crop_scored_batch(engine, img, specs, batch_size: int | None = None,
                           use_det: bool | None = None):
     """批量裁剪 + 单行识别：specs = [(x0,x1,y0,y1,scale), ...] → [(text, conf), ...]。

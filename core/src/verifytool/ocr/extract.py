@@ -23,7 +23,7 @@ from ..record_rules import is_record_row
 from ..validators.fields import validate_field
 from .engine import (
     crop_has_ink, get_crop_engine, get_ocr_engine, ocr_crop_scored,
-    ocr_crop_scored_batch, ocr_items,
+    ocr_crop_scored_batch, ocr_header_cell_scored, ocr_items,
 )
 from .layout import (
     _band_field_hits, _row_field_hits, build_bands, build_intervals, deskew,
@@ -327,14 +327,16 @@ def _scan_rows(page, seg, img, bands, intervals, columns, field_col, items,
             continue
 
         if diag is not None:
-            # 串列风险：单个 OCR 文本框与 ≥2 个列区间各重叠 ≥20% 宽度
+            # 串列风险：单个 OCR 文本框与 ≥2 个列区间各显著重叠（需同时占框宽与列宽的一定比例，
+            # 避免单元格文字框轻微越线被误判为串列）
             for it in band_items:
                 w = max(1.0, float(it["x1"]) - float(it["x0"]))
                 hit = 0
                 for (ix0, ix1) in intervals:
+                    cw = max(1.0, float(ix1) - float(ix0))
                     ov = (min(float(it["x1"]), float(ix1))
                           - max(float(it["x0"]), float(ix0)))
-                    if ov >= 0.2 * w:
+                    if ov >= 0.2 * w and ov >= 0.35 * min(w, cw):
                         hit += 1
                 if hit >= 2:
                     diag["cross_column_items"] = diag.get("cross_column_items", 0) + 1
@@ -474,6 +476,28 @@ def _scan_rows(page, seg, img, bands, intervals, columns, field_col, items,
     return rows, total_fv, columns, field_col
 
 
+def _refine_header_cells(items, img, band, intervals, cfg):
+    """整页 OCR 对窄列/断行表头易拆成多个文本框或漏检，导致表头名落错列区间；
+    对表头行中「字段关键词可能命中但未命中」或拆分的单元格做 det+rec 精识合成单框。"""
+    y0, y1 = band
+    cell_engine = get_crop_engine()
+    out = [it for it in items if not (y0 <= it["cy"] <= y1)]
+    for x0, x1 in intervals:
+        cell_items = [it for it in items if x0 <= it["cx"] <= x1 and y0 <= it["cy"] <= y1]
+        has_field = bool(_band_field_hits(band, cell_items, cfg))
+        if has_field and len(cell_items) <= 1:
+            out.extend(cell_items)
+            continue
+        text, score = ocr_header_cell_scored(cell_engine, img, x0, x1, y0, y1)
+        if text:
+            out.append({"x0": x0, "x1": x1, "y0": y0, "y1": y1,
+                        "cx": (x0 + x1) / 2, "cy": (y0 + y1) / 2,
+                        "text": text, "score": score})
+        else:
+            out.extend(cell_items)
+    return out
+
+
 def _extract_scan_image(img, page, cfg, prior=None, diag=None, progress=None, seg=1,
                         should_cancel=None):
     """对一页（或长图的一段）BGR 图像做完整扫描件提取。"""
@@ -529,6 +553,14 @@ def _extract_scan_image(img, page, cfg, prior=None, diag=None, progress=None, se
             img.shape[1])
         if diag is not None:
             diag["cols_from_header"] = len(intervals)
+    if header_band is not None and intervals:
+        items = _refine_header_cells(items, img, bands[header_band], intervals, cfg)
+        header_hits = len(_band_field_hits(bands[header_band], items, cfg))
+        if diag is not None:
+            diag["header_fields"] = header_hits
+        # 有上一段列定义时，先校验表头命中；数据行带里的假表头不能用来推列
+        if prior is not None and header_hits < 2:
+            header_band = None
     if header_band is None and prior is not None:
         if intervals:
             # 有可靠表格线（或无网格残留区间）时按 x 区间重叠对位
