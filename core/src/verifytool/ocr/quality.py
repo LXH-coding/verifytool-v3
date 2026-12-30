@@ -3,7 +3,7 @@
 规则（纯确定性，不依赖模型）：
 - 页级风险：`ocr/extract.py` 诊断出的 no_grid / no_header / column_risk / failed
   页面，其 OCR 字段置信度封顶 `thresholds.confidence_warn`（默认 0.60）并追加
-  「已降级待确认」note，进入匹配层的待确认队列（不静默放行）；
+  「已降级待确认」note，进入匹配层的「待确认」状态（不静默放行）；
 - 单格歧义：单元格 2x 精识 / 行带兜底 / 3x 复核候选互异时，同样封顶降级。
 """
 from __future__ import annotations

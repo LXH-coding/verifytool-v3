@@ -84,7 +84,7 @@ def check_pairing(summary, n1=None, n2=None, l1="文件1", l2="文件2"):
                           f"建议逐条人工确认后再使用结果。"))
     if total >= 4 and pending / total > 0.5:
         out.append((INFO, f"有 {pending}/{total} 条含低置信字段进入「待确认」，"
-                          f"请先在确认队列处理后再使用结果。"))
+                          f"请点击「待确认」筛选逐条核对后再使用结果。"))
     return out
 
 

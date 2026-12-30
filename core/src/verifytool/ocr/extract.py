@@ -26,9 +26,10 @@ from .engine import (
     ocr_crop_scored_batch, ocr_header_cell_scored, ocr_items,
 )
 from .layout import (
-    _band_field_hits, _row_field_hits, build_bands, build_intervals, deskew,
-    detect_lines, fallback_grid, find_header_band, intervals_from_header,
-    looks_like_repeat_header, map_columns, remap_columns, reuse_prior_columns,
+    _band_field_hits, _row_field_hits, anchor_bands_from_column, build_bands,
+    build_intervals, deskew, detect_lines, fallback_grid, find_header_band,
+    intervals_from_header, looks_like_repeat_header, map_columns, remap_columns,
+    reuse_prior_columns,
 )
 from .long_image import guard_no_whole_long_image, split_long_image
 from .quality import AMBIGUOUS_NOTE, apply_local_quality_guard, downgrade_field
@@ -577,6 +578,12 @@ def _extract_scan_image(img, page, cfg, prior=None, diag=None, progress=None, se
         if diag is not None:
             diag["used_prior_columns"] = True
             diag["remap_dropped"] = dropped
+        if columns and not has_grid and intervals:
+            acc_i = field_col.get("account")
+            acc_iv = intervals[acc_i] if acc_i is not None else intervals[min(2, len(intervals) - 1)]
+            ab = anchor_bands_from_column(items, (0, 0), acc_iv, img.shape[0])
+            if len(ab) >= 5:
+                bands = ab
         if columns:
             if progress:
                 progress("本页无表头行，沿用第一页的列定义")
@@ -596,6 +603,14 @@ def _extract_scan_image(img, page, cfg, prior=None, diag=None, progress=None, se
             f"第 {page} 页未识别到表头行（需包含 姓名/账号/金额 等表头字样），"
             "请确认这是明细表（扫描件、导出图或截图），或图像质量是否过差")
     columns, field_col = map_columns(items, bands[header_band], intervals, cfg)
+    if not has_grid and field_col.get("account") is not None:
+        ab = anchor_bands_from_column(
+            items, bands[header_band], intervals[field_col["account"]], img.shape[0])
+        # 无表格线截图优先按账号长数字框锚定行（一行对应一个账号框，避免折行串并）
+        if len(ab) >= 5:
+            return _scan_rows(page, seg, img, ab, intervals, columns, field_col,
+                              items, 0, cfg, diag, progress=progress,
+                              has_grid=has_grid, should_cancel=should_cancel)
     return _scan_rows(page, seg, img, bands, intervals, columns, field_col,
                       items, first_data_band=header_band + 1, cfg=cfg, diag=diag,
                       progress=progress, has_grid=has_grid,

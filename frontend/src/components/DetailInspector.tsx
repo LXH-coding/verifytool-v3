@@ -51,7 +51,7 @@ export default function DetailInspector({
           <PairNote method={item.pair_method} />
         </div>
         {item.reason && (
-          <div className={`inspector-reason ${item.diff_fields && Object.keys(item.diff_fields).length ? "is-diff" : ""}`}>
+          <div className={`inspector-reason ${item.status === "diff" ? "is-diff" : ""}`}>
             <Icon name={item.status === "ok" ? "check" : "info"} size={15} />
             <span>{item.reason}</span>
           </div>
@@ -62,11 +62,12 @@ export default function DetailInspector({
             const f1 = r1?.fields?.[k];
             const f2 = r2?.fields?.[k];
             const df = item.diff_fields?.[k];
+            const isMismatch = !!df && df.mismatch !== false;
             return (
-              <div className={`fc-row ${df ? "fc-diff" : ""}`} key={k}>
+              <div className={`fc-row ${isMismatch ? "fc-diff" : ""}`} key={k}>
                 <div className="fc-head">
                   <span className="fc-name">{FIELD_LABEL[k]}</span>
-                  {df && <span className="diff-tag">不一致</span>}
+                  {isMismatch && <span className="diff-tag">不一致</span>}
                   {df?.low_confidence && <span className="low-tag">低置信</span>}
                 </div>
                 <div className="fc-sides">

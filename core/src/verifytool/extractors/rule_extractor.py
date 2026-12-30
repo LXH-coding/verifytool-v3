@@ -7,9 +7,33 @@ from __future__ import annotations
 
 from ..config import load_config
 from ..models import Extraction, FieldValue, Record, Sheet
+from ..normalize.text import normalize_digits
 from ..parsers.header_map import dedupe_headers, field_indices
 from ..registry import EXTRACTORS
 from ..validators.fields import field_validation
+
+
+def _is_template_meta_row(values: list[str], headers: list[str], field_col: dict,
+                          cfg: dict) -> bool:
+    """识别表格模板里的「说明行 / 示例行」等非业务数据行，避免混进核对或合计。"""
+    cfg_meta = cfg.get("template_meta_row_markers") or {}
+    seq_words = cfg_meta.get("seq_markers") or ("说明", "示例")
+    acc_prefixes = cfg_meta.get("account_prefixes") or ("必填项", "填写")
+    seq_i = field_col.get("seq")
+    if seq_i is None:
+        seq_i = 0 if headers else None
+    if seq_i is not None and seq_i < len(values):
+        sv = (values[seq_i] or "").strip()
+        if any(w in sv for w in seq_words):
+            return True
+    acc_i = field_col.get("account")
+    if acc_i is not None and acc_i < len(values):
+        av = (values[acc_i] or "").strip()
+        digits = normalize_digits(av)
+        # 账号列写“必填项：…/填写…”且不足 6 位数字 → 模板填写说明行（真实账号至少 6 位）
+        if av and len(digits) < 6 and any(av.startswith(p) for p in acc_prefixes):
+            return True
+    return False
 
 
 def _rule_field(field: str, raw: str, cfg: dict) -> FieldValue:
@@ -46,6 +70,8 @@ def extract_document(doc, sheet_name: str | None = None, cfg: dict | None = None
         values = list(r.get("values") or [])
         if len(values) < len(headers):
             values += [""] * (len(headers) - len(values))
+        if _is_template_meta_row(values, headers, field_col, cfg):
+            continue
         raw_cols = {headers[i]: values[i] for i in range(len(headers))}
         fields = {}
         for field, i in field_col.items():

@@ -210,6 +210,7 @@ def compare_extractions(ext1: Extraction, ext2: Extraction, mapping: dict | None
                         "file1": fv1.to_dict() if fv1 else FieldValue().to_dict(),
                         "file2": fv2.to_dict() if fv2 else FieldValue().to_dict(),
                         "low_confidence": True,
+                        "mismatch": False,
                         "reason": c_reason,
                     }
                 continue
@@ -235,6 +236,7 @@ def compare_extractions(ext1: Extraction, ext2: Extraction, mapping: dict | None
                 "file1": fv1.to_dict() if fv1 else FieldValue().to_dict(),
                 "file2": fv2.to_dict() if fv2 else FieldValue().to_dict(),
                 "low_confidence": bool(low),
+                "mismatch": True,
                 "reason": reason,
             }
 
@@ -246,7 +248,7 @@ def compare_extractions(ext1: Extraction, ext2: Extraction, mapping: dict | None
         elif any_low:
             status = "pending"
             pending += 1
-            reason_text = (f"低置信字段（阈值 {low_thr:.2f}），不直接判差异，进入确认队列："
+            reason_text = (f"低置信字段（阈值 {low_thr:.2f}），不直接判差异，请人工确认："
                            + "；".join(reasons))
         elif mode == "row_order":
             status = "suspect"

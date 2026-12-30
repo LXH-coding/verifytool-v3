@@ -115,31 +115,116 @@ def build_intervals(lines, min_size=15):
 
 
 def intervals_from_header(header_items, page_w):
-    """没有竖线时用表头各项的 x 中心推出列区间（网银/业务系统截图）。"""
+    """没有竖线时用表头各项的 x 中心推出列区间（网银/业务系统截图）。
+
+    多行折行表头（同一列的「员工姓」「名」上下叠放、x 中心接近）先合并为一个列标题锚点，
+    避免同一列被拆成两个列区间。
+    """
     its = sorted(header_items, key=lambda it: it["cx"])
     if len(its) < 2:
         return []
-    mids = [(a["cx"] + b["cx"]) / 2 for a, b in zip(its, its[1:])]
-    bounds = [0] + mids + [max(page_w, its[-1]["x1"])]
+    hs = sorted(max(1.0, float(it["y1"]) - float(it["y0"])) for it in its)
+    med_h = hs[len(hs) // 2] or 20
+    clusters: list[list[dict]] = []
+    for it in its:
+        if clusters and abs(it["cx"] - clusters[-1][-1]["cx"]) <= max(18.0, med_h * 0.7):
+            clusters[-1].append(it)
+        else:
+            clusters.append([it])
+    reps = []
+    for c in clusters:
+        cx = sum(it["cx"] for it in c) / len(c)
+        reps.append({"cx": cx, "x1": max(it["x1"] for it in c)})
+    mids = [(a["cx"] + b["cx"]) / 2 for a, b in zip(reps, reps[1:])]
+    bounds = [0] + mids + [max(page_w, reps[-1]["x1"])]
     return [(int(round(b0)), int(round(b1))) for b0, b1 in zip(bounds, bounds[1:])]
 
 
+def anchor_bands_from_column(items, header_band, col_interval, img_h,
+                             min_digits: int = 12) -> list[tuple]:
+    """无表格线截图：用账号列里高置信的长数字文本框作为「行锚点」切非重叠行带。
+
+    解决多行字段（如「提交时间」日期/时间上下两行）导致按 y 链式聚类把相邻两行
+    合并或重叠的问题：每行恰好一个锚点，相邻锚点中点作为行带边界。
+    """
+    cx0, cx1 = col_interval
+    hy1 = header_band[1]
+    anchors = []
+    for it in items:
+        if not (cx0 <= it["cx"] <= cx1 and it["cy"] > hy1):
+            continue
+        digits = re.sub(r"\D", "", it.get("text") or "")
+        if len(digits) < min_digits:
+            continue
+        anchors.append(it)
+    anchors.sort(key=lambda it: it["cy"])
+    # 去掉与上一锚点 y 中心过近的重复框
+    dedup = []
+    for a in anchors:
+        if dedup and abs(a["cy"] - dedup[-1]["cy"]) < 12:
+            continue
+        dedup.append(a)
+    if len(dedup) < 5:
+        return []
+    centers = [it["cy"] for it in dedup]
+    steps = sorted(b - a for a, b in zip(centers, centers[1:]) if b - a > 8)
+    if not steps:
+        return []
+    med_step = steps[len(steps) // 2]
+    if med_step < 12:
+        return []
+    # 相邻锚点间距异常大（可能是漏检了一行）时按中位数步长等分补齐
+    centers_full: list[float] = []
+    for i, c in enumerate(centers):
+        if i > 0 and centers_full and c - centers_full[-1] > med_step * 1.65:
+            prev = centers_full[-1]
+            n_seg = int(round((c - prev) / med_step))
+            if n_seg >= 2:
+                for k in range(1, n_seg):
+                    centers_full.append(prev + (c - prev) * k / n_seg)
+        centers_full.append(c)
+    bounds = [hy1] + [(a + b) / 2 for a, b in zip(centers_full, centers_full[1:])] + [
+        min(float(img_h), centers_full[-1] + med_step / 2)]
+    out = []
+    for i in range(len(bounds) - 1):
+        y0 = max(hy1, int(round(bounds[i])))
+        y1 = int(round(bounds[i + 1]))
+        if y1 - y0 >= 12:
+            out.append((y0, y1))
+    return out
+
+
 def fallback_grid(items):
-    """无表格线时的兜底：按 y 聚类成行，列区间留空（由 intervals_from_header 兜）。"""
+    """无表格线时的兜底：按簇中心 y 聚类（不按前一框 cy 链式累加），边界取相邻簇中点（不重叠）。"""
     if not items:
         return [], [], items
-    heights = sorted(it["y1"] - it["y0"] for it in items)
-    med_h = heights[len(heights) // 2] or 20
+    heights = sorted(it["y1"] - it["y0"] for it in items if it["y1"] > it["y0"])
+    med_h = heights[len(heights) // 2] if heights else 20
+    med_h = med_h or 20
     order = sorted(items, key=lambda it: it["cy"])
-    rows, cur = [], [order[0]]
-    for it in order[1:]:
-        if it["cy"] - cur[-1]["cy"] <= med_h * 0.6:
-            cur.append(it)
+    clusters: list[list[dict]] = []
+    centers: list[float] = []
+    for it in order:
+        best_i, best_d = None, None
+        # 只比较最近 8 个簇，限制合并距离，防止长文本折行把相邻行串起来
+        for ci in range(max(0, len(clusters) - 8), len(clusters)):
+            d = abs(it["cy"] - centers[ci])
+            if d <= med_h * 0.55 and (best_d is None or d < best_d):
+                best_i, best_d = ci, d
+        if best_i is None:
+            clusters.append([it])
+            centers.append(it["cy"])
         else:
-            rows.append(cur)
-            cur = [it]
-    rows.append(cur)
-    bands = [(min(it["y0"] for it in g) - 2, max(it["y1"] for it in g) + 2) for g in rows]
+            clusters[best_i].append(it)
+            centers[best_i] = sum(x["cy"] for x in clusters[best_i]) / len(clusters[best_i])
+    order_c = sorted(range(len(clusters)), key=lambda i: centers[i])
+    centers_sorted = [centers[i] for i in order_c]
+    max_y = max(it["y1"] for it in items)
+    bounds = [max(0.0, centers_sorted[0] - med_h * 0.6)]
+    bounds += [(a + b) / 2 for a, b in zip(centers_sorted, centers_sorted[1:])]
+    bounds.append(max(max_y + 2, centers_sorted[-1] + med_h * 0.6))
+    bands = [(int(round(bounds[i])), int(round(bounds[i + 1])))
+             for i in range(len(centers_sorted)) if bounds[i + 1] - bounds[i] >= 8]
     return bands, [], items
 
 
