@@ -47,9 +47,12 @@ jobs:
           UPDATE_DEFAULTS_JSON: ${{ secrets.UPDATE_DEFAULTS_JSON }}
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
-          if (-not $env:UPDATE_DEFAULTS_JSON -or -not $env:UPDATE_SIGNING_KEY) {
-            Write-Error "缺少仓库 Secrets：UPDATE_DEFAULTS_JSON / UPDATE_SIGNING_KEY"
+          if (-not $env:UPDATE_SIGNING_KEY) {
+            Write-Error "缺少仓库 Secret：UPDATE_SIGNING_KEY（更新签名私钥）"
             exit 1
+          }
+          if (-not $env:UPDATE_DEFAULTS_JSON) {
+            $env:UPDATE_DEFAULTS_JSON = '{"repo_owner":"LXH-coding","repo_name":"verifytool-v3"}'
           }
           New-Item -ItemType Directory -Force -Path src-tauri/resources | Out-Null
           [IO.File]::WriteAllText("$PWD/src-tauri/resources/update_defaults.json", $env:UPDATE_DEFAULTS_JSON)
