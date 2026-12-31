@@ -102,6 +102,8 @@ export default function SettingsSheet({
         update: {
           auto_check: draft.update?.auto_check ?? true,
           mode: draft.update?.mode ?? "confirm",
+          use_system_proxy: draft.update?.use_system_proxy ?? true,
+          enable_mirror: draft.update?.enable_mirror ?? true,
         },
       });
       onSaved(s);
@@ -191,6 +193,31 @@ export default function SettingsSheet({
                     update: { ...(draft.update || {}), auto_check: v },
                   })}
                 />
+              </div>
+              <div className="set-row">
+                <span className="set-label">使用系统代理（如已开启 Clash/V2Ray 系统代理则自动走代理）</span>
+                <Switch
+                  label="使用系统代理"
+                  checked={draft.update?.use_system_proxy ?? true}
+                  onChange={(v) => setDraft({
+                    ...draft,
+                    update: { ...(draft.update || {}), use_system_proxy: v },
+                  })}
+                />
+              </div>
+              <div className="set-row col">
+                <div className="set-switch-line">
+                  <span className="set-label">下载缓慢/失败时尝试国内加速镜像（ghproxy.net）</span>
+                  <Switch
+                    label="下载缓慢或失败时尝试国内加速镜像"
+                    checked={draft.update?.enable_mirror ?? true}
+                    onChange={(v) => setDraft({
+                      ...draft,
+                      update: { ...(draft.update || {}), enable_mirror: v },
+                    })}
+                  />
+                </div>
+                <span className="set-help">安装包始终经 ed25519 签名与 SHA-256 校验，镜像无法篡改安装内容。</span>
               </div>
               <label className="set-row col">
                 <span className="set-label">更新方式</span>

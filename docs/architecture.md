@@ -1,6 +1,6 @@
 # v3 架构与关键决策
 
-> 适用 v3.1.3：以本地 OCR（RapidOCR PP-OCRv6 + OpenCV 版面几何）为唯一识别路径，本地确定性质量守卫降级待确认，全流程离线。
+> 适用 v3.1.4：以本地 OCR（RapidOCR PP-OCRv6 + OpenCV 版面几何）为唯一识别路径，本地确定性质量守卫降级待确认，全流程离线。
 
 ## 1. 总览
 
@@ -115,9 +115,9 @@ inference:  { sample_rows: 200, min_pair_score: 0.55, auto_confidence: 0.55, ...
 
 详见 `docs/update.md`。要点：
 - 配置：`update_defaults.json`（gitignored，仅 `repo_owner`/`repo_name` 非敏感公开配置，缺省默认 `LXH-coding/verifytool-v3`）+ 设置项 + 环境变量；前端不接触更新 Token（公开仓默认免 Token，前端也不返回任何 token）。
-- 检查：静态 Feed 或 GitHub 公开 Release `latest`（优先用 `latest.json` 的 API 资产 URL + `Accept: application/octet-stream`，匿名限流时回退公开 `browser_download_url`）；若调试配置了非空 `token` 且返回 HTTP 401，自动去 token 匿名重试一次；验签 `"app release <version>\n" + sums`（ed25519-dalek，内置公钥）；
+- 检查：静态 Feed 或 GitHub 公开 Release `latest`（优先用 `latest.json` 的 API 资产 URL + `Accept: application/octet-stream`，其匿名限流时回退公开 `browser_download_url`）；匿名 `releases/latest` API 限流或连接失败时走免配额 tag 回退（直连 `github.com/.../releases/latest` 跟随 302 从最终 URL 解析 tag → 标准直链 / `ghproxy.net` 镜像拉 `latest.json` 过 ed25519 验签，安装包地址只由签名清单 `filename` 拼接；最后才用 jsDelivr 探版本号，绝不用 jsDelivr 下载文件）；若调试配置了非空 `token` 且返回 HTTP 401，自动去 token 匿名重试一次；验签 `"app release <version>\n" + sums`（ed25519-dalek，内置公钥）；
 - 状态机：`idle → checking → available → downloading → downloaded → installing / ready_on_exit / error`；事件 `update-progress`（进度）与 `update-event`（阶段/状态快照）。
-- 下载：默认选 API 资产地址（`asset.url` + octet-stream，302 跳 `release-assets.githubusercontent.com`，无代理直连友好），网络/超时/5xx/限流失败清理 `.part` 后回退 `browser_download_url`（不带 token）；`reqwest` 流式写入 `%TEMP%\verifytool-update\<version>\<filename>.part` → SHA-256 比对 → 重命名；大小上限 600MB；两条都失败时错误提示 Release `html_url` 供手动下载。
+- 下载：有序候选 `candidate_urls` = API 资产地址（`asset.url` + octet-stream，302 跳 `release-assets.githubusercontent.com`）→ 直连 `browser_download_url` → `ghproxy.net` 镜像前缀（`update.enable_mirror` 开启时）；仅首候选带 token/octet-stream（401 去 token 重试一次），后续候选匿名不带 octet-stream；网络/超时/断流/5xx/限流或 SHA-256 不符均清理 `.part` 后切下一候选（哈希不符坏文件绝不保存），全候选哈希失败明确报「SHA-256 不一致拒绝安装」，本地写盘/超限 Fatal 直接停止；代理经 `reqwest::Proxy::custom`（env 代理优先于 Windows 注册表系统代理，`update.use_system_proxy` 默认开，本地回环与 `ProxyOverride` 强制直连）；大小上限 600MB；全失败错误提示 Release `html_url` 供手动下载。
 - 安装助手：`--apply-update <installer> <sha256> <version> <pid> <install_dir> <exe_name>`（在 `run()` 最前面拦截，不启动 GUI）；等待主进程退出 → 校验哈希 → 备份 `<install_dir>.old` → `installer /S /D=<install_dir>`（`raw_arg` 保持 `/D=` 不加引号）→ 校验新 exe → 重启新版本并清理 `.old`；失败则删除半成品、还原 `.old`、重启旧版；写 `logs/update.log`。
 - 数据目录：`settings::data_dir` 固定 `app.path().app_data_dir()`（`%APPDATA%\com.verifytool.desktop`）；`data_dir_headless()` 供更新助手使用。
 

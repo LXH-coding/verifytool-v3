@@ -3,7 +3,7 @@
 能力：解析（表格/PDF/图片）→ 抽取（规则/文本层/本地 OCR，统一 Extraction/Record）
 → 确定性校验 → 归一化 → 对齐/比对 → 自检 → 导出；本地质量守卫、RPC、存储。
 """
-__version__ = "3.1.3"
+__version__ = "3.1.4"
 
 # 开发态：必须先于 PyMuPDF 导入预载 System32 新版 CRT（避免 python.exe 同目录旧版 DLL 抢占）
 import sys as _sys

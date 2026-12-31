@@ -32,6 +32,9 @@ const MAX_INSTALLER_BYTES: u64 = 600 * 1024 * 1024;
 const DEFAULT_API_BASE: &str = "https://api.github.com";
 const DEFAULT_REPO_OWNER: &str = "LXH-coding";
 const DEFAULT_REPO_NAME: &str = "verifytool-v3";
+const DEFAULT_WEB_BASE: &str = "https://github.com";
+const DEFAULT_MIRROR_PREFIX: &str = "https://ghproxy.net/";
+const DEFAULT_JSDELIVR_RESOLVED: &str = "https://data.jsdelivr.com/v1/packages/gh";
 
 // ============================================================ 配置
 
@@ -42,6 +45,8 @@ pub struct UpdateConfig {
     pub token: String,
     pub feed_url: String,
     pub api_base: String,
+    pub use_system_proxy: bool,
+    pub enable_mirror: bool,
 }
 
 impl Default for UpdateConfig {
@@ -52,6 +57,8 @@ impl Default for UpdateConfig {
             token: String::new(),
             feed_url: String::new(),
             api_base: DEFAULT_API_BASE.to_string(),
+            use_system_proxy: true,
+            enable_mirror: true,
         }
     }
 }
@@ -105,6 +112,13 @@ pub fn build_config(v: &Value, setting_overrides: &Value, env_overrides: &[(&str
             merged["repo_name"] = json!(name);
         }
     }
+    let setting_bool = |key: &str| -> bool {
+        setting_overrides
+            .get("update")
+            .and_then(|u| u.get(key))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+    };
     let non_empty_or = |key: &str, default: &str| -> String {
         merged[key]
             .as_str()
@@ -122,6 +136,8 @@ pub fn build_config(v: &Value, setting_overrides: &Value, env_overrides: &[(&str
         api_base: non_empty_or("api_base", DEFAULT_API_BASE)
             .trim_end_matches('/')
             .to_string(),
+        use_system_proxy: setting_bool("use_system_proxy"),
+        enable_mirror: setting_bool("enable_mirror"),
     }
 }
 
@@ -337,8 +353,47 @@ pub struct PendingUpdate {
     pub info: ReleaseInfo,
     pub url: String,
     pub api_asset: bool,
-    /// API 资产下载失败/限流时的回退地址（公开仓 `browser_download_url` 直链）。
-    pub fallback_url: Option<String>,
+    /// 安装包有序候选下载 URL（首项为主选；API 路径为 API 资产 URL → 直连下载链 → ghproxy 镜像）。
+    pub candidate_urls: Vec<String>,
+}
+
+/// 构造安装包有序候选 URL（去重且保持顺序）：API 资产 URL（可选）→ 直连下载 URL → 镜像前缀 URL（开关开启且为 http(s) 地址时）。
+fn build_candidate_urls(
+    api_url: Option<&str>,
+    direct_url: &str,
+    enable_mirror: bool,
+    mirror_prefix: &str,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |u: &str| {
+        let u = u.trim();
+        if !u.is_empty() && !out.iter().any(|x| x == u) {
+            out.push(u.to_string());
+        }
+    };
+    if let Some(a) = api_url {
+        push(a);
+    }
+    push(direct_url);
+    if enable_mirror {
+        if let Some(m) = mirror_url_for(direct_url, mirror_prefix) {
+            push(&m);
+        }
+    }
+    out
+}
+
+/// 镜像前缀拼接（默认前缀 `https://ghproxy.net/`，结果形如 `https://ghproxy.net/https://github.com/...`）。
+fn mirror_url_for(url: &str, mirror_prefix: &str) -> Option<String> {
+    let p = mirror_prefix.trim();
+    let u = url.trim();
+    if p.is_empty() || !(u.starts_with("https://") || u.starts_with("http://")) {
+        return None;
+    }
+    if u.starts_with(p) {
+        return None;
+    }
+    Some(format!("{}/{}", p.trim_end_matches('/'), u))
 }
 
 fn pick_installer(feed: &Value, sums: &HashMap<String, String>) -> Result<(String, Value), String> {
@@ -444,13 +499,16 @@ pub fn parse_signed_feed(
     if url.is_empty() {
         return Err("更新清单缺少安装包下载地址".into());
     }
-    let fallback_url = asset
+    let browser_direct = asset
         .get("browser_download_url")
         .and_then(|x| x.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|u| resolve_url(feed_url, u))
-        .filter(|u| u != &url);
+        .map(|u| resolve_url(feed_url, u));
+    let candidate_urls = match browser_direct.as_deref() {
+        Some(b) => build_candidate_urls(if api_asset { Some(&url) } else { None }, b, false, ""),
+        None => vec![url.clone()],
+    };
     let notes = feed.get("notes").and_then(|x| x.as_str()).unwrap_or("").to_string();
     let published_at = feed
         .get("published_at")
@@ -471,14 +529,245 @@ pub fn parse_signed_feed(
         },
         url,
         api_asset,
-        fallback_url,
+        candidate_urls,
     })
 }
 
-fn http_client(secs: u64) -> Result<reqwest::Client, String> {
+// ============================================================ 系统代理识别（方案 A：注册表 + reqwest::Proxy::custom）
+
+fn is_local_host(host: &str) -> bool {
+    let h = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if h.is_empty() || h == "localhost" || h == "::1" || h.ends_with(".localhost") {
+        return true;
+    }
+    h.parse::<std::net::Ipv4Addr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
+/// 解析 Windows 注册表 `ProxyServer` 字符串 → HTTP 代理 URL（`http://host:port`）。
+/// 支持单一地址（`127.0.0.1:7890` 或 `http://127.0.0.1:7890`）与分协议串（优先 `https=`，其次 `http=`，忽略 socks）。
+fn parse_proxy_server(raw: &str) -> Option<String> {
+    let s = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+    if s.is_empty() {
+        return None;
+    }
+    let candidate = if s.contains('=') || s.contains(';') {
+        let mut http_addr: Option<&str> = None;
+        let mut https_addr: Option<&str> = None;
+        for part in s.split(';') {
+            let part = part.trim();
+            if let Some((k, v)) = part.split_once('=') {
+                let v = v.trim();
+                if v.is_empty() {
+                    continue;
+                }
+                match k.trim().to_ascii_lowercase().as_str() {
+                    "https" => https_addr = Some(v),
+                    "http" => http_addr = Some(v),
+                    _ => {} // socks/ftp 等不接管，避免 socks 协议在无 socks feature 时不可用
+                }
+            }
+        }
+        https_addr.or(http_addr).map(str::to_string)?
+    } else {
+        s.to_string()
+    };
+    let lower = candidate.to_ascii_lowercase();
+    if lower.starts_with("socks4://") || lower.starts_with("socks5://") {
+        return None; // 未启用 reqwest socks feature，不返回 socks 代理地址
+    }
+    let with_scheme = if candidate.starts_with("http://") || candidate.starts_with("https://") {
+        candidate
+    } else {
+        format!("http://{candidate}")
+    };
+    let url = reqwest::Url::parse(&with_scheme).ok()?;
+    let host = url.host_str()?;
+    if host.is_empty() {
+        return None;
+    }
+    Some(match url.port() {
+        Some(p) => format!("{}://{}:{}", url.scheme(), host, p),
+        None => format!("{}://{}", url.scheme(), host),
+    })
+}
+
+/// Windows `ProxyOverride` 规则匹配：本地回环地址始终绕过；支持 `*.example.com`、`<local>`、`;` 分隔与简单通配符。
+fn parse_proxy_override_bypass(url_host: &str, override_raw: &str) -> bool {
+    let raw_host = url_host.trim().trim_start_matches('[').trim_end_matches(']');
+    if is_local_host(raw_host) {
+        return true;
+    }
+    let host = raw_host.to_ascii_lowercase();
+    for token in override_raw.split([';', ',']) {
+        let mut t = token.trim().to_ascii_lowercase();
+        if t.is_empty() {
+            continue;
+        }
+        if t == "<local>" {
+            // Windows 惯例：<local> 匹配不含点的本地主机名
+            if !host.contains('.') {
+                return true;
+            }
+            continue;
+        }
+        if !t.starts_with('[') {
+            if let Some((h, _)) = t.rsplit_once(':') {
+                if h.contains('.') || h.contains('*') {
+                    t = h.to_string();
+                }
+            }
+        }
+        let pattern = t.trim_start_matches("*.");
+        let stripped_pattern = t.strip_prefix("*.").unwrap_or(&t);
+        if t.starts_with("*.") {
+            let suffix = stripped_pattern;
+            if host.ends_with(suffix) || host == pattern {
+                return true;
+            }
+        } else if let Some((pre, post)) = stripped_pattern.split_once('*') {
+            if host.starts_with(pre) && host.ends_with(post) {
+                return true;
+            }
+        } else if host == t.as_str() {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn read_windows_system_proxy() -> Option<(String, String)> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD, REG_SZ,
+    };
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+    unsafe fn query_value(hkey: HKEY, name: &str) -> Option<(u32, Vec<u8>)> {
+        let wname = wide(name);
+        let mut vtype: u32 = 0;
+        let mut size: u32 = 0;
+        if RegQueryValueExW(hkey, wname.as_ptr(), std::ptr::null(), &mut vtype, std::ptr::null_mut(), &mut size) != 0
+            || size == 0
+        {
+            return None;
+        }
+        let mut buf = vec![0u8; size as usize];
+        if RegQueryValueExW(
+            hkey,
+            wname.as_ptr(),
+            std::ptr::null(),
+            &mut vtype,
+            buf.as_mut_ptr(),
+            &mut size,
+        ) != 0
+        {
+            return None;
+        }
+        buf.truncate(size as usize);
+        Some((vtype, buf))
+    }
+    unsafe {
+        let sub = wide(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+        let mut hkey: HKEY = std::ptr::null_mut();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_READ, &mut hkey) != 0 || hkey.is_null() {
+            return None;
+        }
+        let enabled = query_value(hkey, "ProxyEnable")
+            .filter(|(t, b)| *t == REG_DWORD && b.len() >= 4)
+            .map(|(_, b)| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) == 1)
+            .unwrap_or(false);
+        let read_sz = |name: &str| -> String {
+            query_value(hkey, name)
+                .filter(|(t, _)| *t == REG_SZ)
+                .map(|(_, b)| {
+                    let u16s: Vec<u16> = b
+                        .chunks_exact(2)
+                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                        .take_while(|c| *c != 0)
+                        .collect();
+                    OsString::from_wide(&u16s).to_string_lossy().into_owned()
+                })
+                .unwrap_or_default()
+        };
+        let server = read_sz("ProxyServer");
+        let over = read_sz("ProxyOverride");
+        let _ = RegCloseKey(hkey);
+        if enabled && !server.trim().is_empty() {
+            Some((server, over))
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn read_windows_system_proxy() -> Option<(String, String)> {
+    None
+}
+
+fn env_proxy_url() -> Option<String> {
+    for k in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+        if let Ok(v) = std::env::var(k) {
+            let v = v.trim();
+            if !v.is_empty() {
+                return parse_proxy_server(v);
+            }
+        }
+    }
+    None
+}
+
+/// 构造带超时的 HTTP Client：环境变量代理优先，其次 Windows 系统代理（`use_system_proxy` 开启时）；
+/// 任何情况下本地回环/localhost 目标一律直连，避免代理软件劫持本地连接。
+fn http_client(secs: u64, use_system_proxy: bool) -> Result<reqwest::Client, String> {
+    http_client_with_proxy(secs, use_system_proxy, env_proxy_url(), read_windows_system_proxy())
+}
+
+/// 纯判定：给定目标 host 应使用的代理 URL（本地回环强制直连；环境变量代理优先；系统代理受开关与 `ProxyOverride` 控制）。
+fn select_proxy_for_host(
+    host: &str,
+    use_system_proxy: bool,
+    env_proxy: &Option<String>,
+    sys_proxy: &Option<(String, String)>,
+) -> Option<String> {
+    if is_local_host(host) {
+        return None;
+    }
+    if let Some(ep) = env_proxy.as_ref() {
+        return Some(ep.clone());
+    }
+    if use_system_proxy {
+        if let Some((server, over)) = sys_proxy.as_ref() {
+            if !parse_proxy_override_bypass(host, over) {
+                return parse_proxy_server(server);
+            }
+        }
+    }
+    None
+}
+
+fn http_client_with_proxy(
+    secs: u64,
+    use_system_proxy: bool,
+    env_proxy: Option<String>,
+    sys_proxy: Option<(String, String)>,
+) -> Result<reqwest::Client, String> {
+    let proxy = reqwest::Proxy::custom(move |url: &reqwest::Url| -> Option<String> {
+        select_proxy_for_host(url.host_str()?, use_system_proxy, &env_proxy, &sys_proxy)
+    });
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(secs.min(20)))
         .timeout(Duration::from_secs(secs))
+        .proxy(proxy)
         .build()
         .map_err(|e| format!("创建 HTTP 客户端失败：{e}"))
 }
@@ -522,6 +811,7 @@ fn http_error_message(context: &str, code: u16, rate_limited: bool, detail: &str
 struct GhError {
     message: String,
     rate_limited: bool,
+    network_error: bool,
 }
 
 impl From<GhError> for String {
@@ -552,6 +842,7 @@ async fn gh_get(
     let mut resp = send_once(used_token).await.map_err(|e| GhError {
         message: mask_token(&format!("检查更新失败：无法连接更新源（{e}）"), token),
         rate_limited: false,
+        network_error: true,
     })?;
     if resp.status().as_u16() == 401 && used_token {
         log_update("更新请求携带的 token 返回 HTTP 401，已去 token 匿名重试");
@@ -559,6 +850,7 @@ async fn gh_get(
         resp = send_once(false).await.map_err(|e| GhError {
             message: mask_token(&format!("检查更新失败：无法连接更新源（{e}）"), token),
             rate_limited: false,
+            network_error: true,
         })?;
     }
     let status = resp.status();
@@ -571,6 +863,7 @@ async fn gh_get(
         return Err(GhError {
             message: http_error_message("检查更新失败", code, limited, &detail),
             rate_limited: limited,
+            network_error: false,
         });
     }
     Ok(text)
@@ -580,11 +873,35 @@ async fn fetch_pending(cfg: &UpdateConfig) -> Result<PendingUpdate, String> {
     fetch_pending_with_pubkey(cfg, UPDATE_PUBLIC_KEY_HEX).await
 }
 
+struct TagFallbackBases {
+    web_base: String,
+    mirror_prefix: String,
+    jsdelivr_url: String,
+}
+
+impl TagFallbackBases {
+    fn production(owner: &str, repo: &str) -> Self {
+        Self {
+            web_base: DEFAULT_WEB_BASE.to_string(),
+            mirror_prefix: DEFAULT_MIRROR_PREFIX.to_string(),
+            jsdelivr_url: format!("{DEFAULT_JSDELIVR_RESOLVED}/{owner}/{repo}/resolved"),
+        }
+    }
+}
+
 /// 与 `fetch_pending` 逻辑一致，仅公钥可注入（单测用测试密钥对签名 Feed，生产固定用 `UPDATE_PUBLIC_KEY_HEX`）。
 async fn fetch_pending_with_pubkey(cfg: &UpdateConfig, pubkey_hex: &str) -> Result<PendingUpdate, String> {
+    fetch_pending_impl(cfg, pubkey_hex, None).await
+}
+
+async fn fetch_pending_impl(
+    cfg: &UpdateConfig,
+    pubkey_hex: &str,
+    fallback_bases: Option<TagFallbackBases>,
+) -> Result<PendingUpdate, String> {
     // 1) 静态 Feed（本地签名测试源 / 自建镜像）
     if !cfg.feed_url.trim().is_empty() {
-        let client = http_client(20)?;
+        let client = http_client(20, cfg.use_system_proxy)?;
         let send_feed = |with_token: bool| {
             let client = &client;
             async move {
@@ -627,14 +944,37 @@ async fn fetch_pending_with_pubkey(cfg: &UpdateConfig, pubkey_hex: &str) -> Resu
         return Ok(pending);
     }
     // 2) 公开 GitHub 仓库 Releases（默认免 Token，兼容静态 Feed）
-    let client = http_client(25)?;
+    let client = http_client(25, cfg.use_system_proxy)?;
     let release_url = format!(
         "{}/repos/{}/{}/releases/latest",
         cfg.api_base, cfg.repo_owner, cfg.repo_name
     );
-    let text = gh_get(&client, &release_url, &cfg.token, "application/vnd.github+json")
-        .await
-        .map_err(String::from)?;
+    let text = match gh_get(&client, &release_url, &cfg.token, "application/vnd.github+json").await {
+        Ok(t) => t,
+        Err(e)
+            if cfg.token.is_empty()
+                && (fallback_bases.is_some() || cfg.api_base.trim_end_matches('/') == DEFAULT_API_BASE)
+                && (e.rate_limited || e.network_error) =>
+        {
+            log_update("GitHub releases/latest API 匿名请求限流或网络失败，回退免配额 tag 发现路径");
+            let bases = fallback_bases.unwrap_or_else(|| {
+                TagFallbackBases::production(&cfg.repo_owner, &cfg.repo_name)
+            });
+            return fetch_pending_via_tag_fallback(
+                cfg,
+                pubkey_hex,
+                &bases.web_base,
+                &bases.mirror_prefix,
+                &bases.jsdelivr_url,
+            )
+            .await
+            .map_err(|fallback_err| {
+                log_update(&format!("免配额 tag 回退失败：{fallback_err}"));
+                format!("{}\n回退路径详情：{fallback_err}", e.message)
+            });
+        }
+        Err(e) => return Err(e.into()),
+    };
     let release: Value = serde_json::from_str(&text)
         .map_err(|e| format!("检查更新失败：Release 响应不是有效 JSON（{e}）"))?;
     let tag = release.get("tag_name").and_then(|x| x.as_str()).unwrap_or("");
@@ -698,13 +1038,20 @@ async fn fetch_pending_with_pubkey(cfg: &UpdateConfig, pubkey_hex: &str) -> Resu
         pending.url = u.to_string();
         pending.api_asset = true;
     }
-    // 安装包同样优先 API 资产地址（直连友好），保留公开直链作回退
-    pending.fallback_url = asset
+    // 安装包有序候选：API 资产地址 → 公开直链 browser_download_url → ghproxy.net 加速镜像（镜像开关开启时）
+    let api_candidate = if pending.api_asset { Some(pending.url.as_str()) } else { None };
+    let direct = asset
         .get("browser_download_url")
         .and_then(|x| x.as_str())
         .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != pending.url.as_str())
-        .map(str::to_string);
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| pending.url.clone());
+    let mirror_ok = cfg.enable_mirror && direct.starts_with("https://github.com/");
+    pending.candidate_urls = build_candidate_urls(api_candidate, &direct, mirror_ok, DEFAULT_MIRROR_PREFIX);
+    if pending.candidate_urls.is_empty() {
+        pending.candidate_urls.push(pending.url.clone());
+    }
     if let Some(sz) = asset.get("size").and_then(|x| x.as_u64()) {
         pending.info.size = sz;
     }
@@ -725,6 +1072,196 @@ async fn fetch_pending_with_pubkey(cfg: &UpdateConfig, pubkey_hex: &str) -> Resu
         .to_string();
     pending.info.source = "github".into();
     Ok(pending)
+}
+
+// ============================================================ 免配额 tag 回退（应对匿名 API 60 次/小时限流）
+
+fn extract_tag_from_url(final_url: &reqwest::Url, expected_web_host: &str) -> Option<String> {
+    let host = final_url.host_str()?.to_ascii_lowercase();
+    let expected = expected_web_host.to_ascii_lowercase();
+    // 防开放重定向：最终域名必须是配置的 web 域名（或 github.com）或本地测试回环地址
+    if host != expected && host != "github.com" && !is_local_host(&host) {
+        return None;
+    }
+    let segs: Vec<&str> = final_url.path().split('/').filter(|s| !s.is_empty()).collect();
+    let pos = segs.iter().rposition(|s| *s == "releases")?;
+    if segs.get(pos + 1).copied() != Some("tag") {
+        return None;
+    }
+    let tag = segs.get(pos + 2)?.trim();
+    if tag.is_empty() || tag.contains('/') || tag.contains('\\') || tag.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(tag.to_string())
+}
+
+fn encode_path_segment(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(*b, b'-' | b'_' | b'.' | b'~') {
+            out.push(*b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+/// 对单个候选 tag 拉取 `latest.json`（直连 → 镜像，开关开启时），验签通过后以**签名清单中的文件名**
+/// 拼接标准下载链与镜像地址作为候选安装包 URL（不信任未签名的 feed.url / 资产 URL 字段）。
+async fn try_tag_feed(
+    cfg: &UpdateConfig,
+    pubkey_hex: &str,
+    client: &reqwest::Client,
+    tag: &str,
+    web_base: &str,
+    mirror_prefix: &str,
+) -> Result<PendingUpdate, String> {
+    let web_base = web_base.trim_end_matches('/');
+    let release_html = format!("{web_base}/{}/{}/releases/tag/{tag}", cfg.repo_owner, cfg.repo_name);
+    let direct_latest = format!(
+        "{web_base}/{}/{}/releases/download/{tag}/latest.json",
+        cfg.repo_owner, cfg.repo_name
+    );
+    let mut latest_urls = vec![direct_latest.clone()];
+    if cfg.enable_mirror {
+        if let Some(m) = mirror_url_for(&direct_latest, mirror_prefix) {
+            latest_urls.push(m);
+        }
+    }
+    let mut last_err = "未尝试".to_string();
+    for u in &latest_urls {
+        match gh_get(client, u, "", "application/json").await {
+            Ok(text) => {
+                let feed: Value = match serde_json::from_str(&text) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        last_err = format!("latest.json 非有效 JSON：{e}");
+                        continue;
+                    }
+                };
+                let mut pending = match parse_signed_feed(&release_html, &feed, pubkey_hex) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        last_err = e;
+                        continue;
+                    }
+                };
+                let tag_ver = tag.trim_start_matches(['v', 'V']);
+                if pending.info.version != tag_ver {
+                    last_err = format!("tag {tag} 与签名清单版本 {} 不一致", pending.info.version);
+                    continue;
+                }
+                if pending.info.filename.contains('/')
+                    || pending.info.filename.contains('\\')
+                    || pending.info.filename.contains("..")
+                {
+                    last_err = "签名清单文件名不合法".to_string();
+                    continue;
+                }
+                let direct_pkg = format!(
+                    "{web_base}/{}/{}/releases/download/{}/{}",
+                    cfg.repo_owner,
+                    cfg.repo_name,
+                    encode_path_segment(tag),
+                    encode_path_segment(&pending.info.filename)
+                );
+                pending.candidate_urls = build_candidate_urls(
+                    None,
+                    &direct_pkg,
+                    cfg.enable_mirror,
+                    mirror_prefix,
+                );
+                pending.url = pending
+                    .candidate_urls
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| direct_pkg.clone());
+                pending.api_asset = false;
+                pending.info.html_url = format!(
+                    "https://github.com/{}/{}/releases/tag/{tag}",
+                    cfg.repo_owner, cfg.repo_name
+                );
+                pending.info.source = "github".into();
+                return Ok(pending);
+            }
+            Err(e) => last_err = e.message,
+        }
+    }
+    Err(format!("tag {tag} 未能取得可验签的 latest.json（{last_err}）"))
+}
+
+/// 零 API 配额回退（仅在匿名 `releases/latest` API 限流或连接失败时触发）：
+/// 1. 直连 `web_base/<owner>/<repo>/releases/latest` 跟随重定向解析 `/releases/tag/<tag>`；
+/// 2. 拉取该 tag 的 `latest.json`（直链 → ghproxy 镜像）并用内置公钥验签；
+/// 3. 若网页重定向也失败，最后尝试 jsDelivr `resolved` 拿版本号拼 `v<version>` / `<version>` 候选 tag（仅探版本，安装包绝不走 jsDelivr）。
+async fn fetch_pending_via_tag_fallback(
+    cfg: &UpdateConfig,
+    pubkey_hex: &str,
+    web_base: &str,
+    mirror_prefix: &str,
+    jsdelivr_url: &str,
+) -> Result<PendingUpdate, String> {
+    let web_base_trim = web_base.trim_end_matches('/');
+    let client = http_client(12, cfg.use_system_proxy)?;
+    let feed_client = http_client(10, cfg.use_system_proxy)?;
+    let expected_host = reqwest::Url::parse(web_base_trim)
+        .ok()
+        .and_then(|u| u.host_str().map(|s| s.to_ascii_lowercase()))
+        .unwrap_or_else(|| "github.com".into());
+
+    let latest_page = format!(
+        "{web_base_trim}/{}/{}/releases/latest",
+        cfg.repo_owner, cfg.repo_name
+    );
+    let mut last_err = "网页重定向未返回有效 tag".to_string();
+    if let Ok(resp) = client
+        .get(&latest_page)
+        .header("User-Agent", "verifytool-v3")
+        .header("Accept", "text/html,application/xhtml+xml")
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            let final_url = resp.url().clone();
+            if let Some(tag) = extract_tag_from_url(&final_url, &expected_host) {
+                match try_tag_feed(cfg, pubkey_hex, &feed_client, &tag, web_base_trim, mirror_prefix).await {
+                    Ok(p) => return Ok(p),
+                    Err(e) => last_err = e,
+                }
+            } else {
+                last_err = format!("最终 URL 未包含 /releases/tag/<tag>（{}）", final_url);
+            }
+        } else {
+            last_err = format!("releases/latest 网页返回 HTTP {}", resp.status().as_u16());
+        }
+    }
+
+    // jsDelivr 仅探版本号，绝不用于下载安装包或 latest.json
+    if !jsdelivr_url.trim().is_empty() {
+        if let Ok(text) = gh_get(&client, jsdelivr_url, "", "application/json").await {
+            if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                if let Some(raw_ver) = v.get("version").and_then(|x| x.as_str()).map(str::trim) {
+                    let clean = raw_ver.trim_start_matches(['v', 'V']);
+                    let valid_ver = !clean.is_empty()
+                        && clean
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '+'));
+                    if valid_ver {
+                        let mut tags = vec![format!("v{clean}"), clean.to_string()];
+                        tags.dedup();
+                        for t in tags {
+                            match try_tag_feed(cfg, pubkey_hex, &feed_client, &t, web_base_trim, mirror_prefix).await {
+                                Ok(p) => return Ok(p),
+                                Err(e) => last_err = e,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Err(format!("免配额版本发现失败：{last_err}"))
 }
 
 // ============================================================ 状态
@@ -911,22 +1448,15 @@ fn manual_download_hint(pending: &PendingUpdate) -> String {
 }
 
 enum DownloadFail {
-    /// 网络错误/超时或限流等可回退到直链的错误
+    /// 网络错误/超时、限流或内容哈希不符（换下一候选源可能拿到正确文件）等可继续尝试下一候选的错误
     Retriable(String),
-    /// 校验/大小等确定性失败（或两条路径都失败后的汇总），不应盲目重试同一内容
+    /// 大小超限/本地写盘失败等本地确定性错误，换 URL 重试无意义
     Fatal(String),
 }
 
-impl DownloadFail {
-    fn msg(self) -> String {
-        match self {
-            DownloadFail::Retriable(m) | DownloadFail::Fatal(m) => m,
-        }
-    }
-}
-
-/// 单路下载到 `.part` 并计算流式 SHA-256：网络/超时/5xx/403 限流/401（去 token 重试仍失败）返回 `Retriable`，
-/// 以便回退到公开仓 `browser_download_url` 直链；SHA-256 不符属于内容不可信，删除 `.part` 后返回 `Fatal`。
+/// 单路下载到 `.part` 并计算流式 SHA-256：网络/超时/5xx/403 限流/401（去 token 重试仍失败）返回 `Retriable`；
+/// HTTP 200 但 SHA-256 不符也返回 `Retriable`（例如镜像返回 HTML 错误页），删除 `.part` 后继续下一候选源——
+/// 哈希校验本身保证坏文件绝不会被 rename 保存，而全候选哈希都不符时会明确报「哈希/SHA-256 不一致」。
 async fn download_once(
     app: Option<&AppHandle>,
     client: &reqwest::Client,
@@ -983,7 +1513,7 @@ async fn download_once(
                 "下载安装包失败：更新源返回 HTTP {code}"
             )));
         }
-        return Err(DownloadFail::Fatal(format!(
+        return Err(DownloadFail::Retriable(format!(
             "下载安装包失败：更新源返回 HTTP {code}"
         )));
     }
@@ -1056,7 +1586,7 @@ async fn download_once(
     let digest = hex_encode(&hasher.finalize());
     if !digest.eq_ignore_ascii_case(&pending.info.sha256) {
         let _ = fs::remove_file(tmp_path);
-        return Err(DownloadFail::Fatal(
+        return Err(DownloadFail::Retriable(
             "安装包 SHA-256 与签名清单不一致，已删除下载文件并拒绝安装".into(),
         ));
     }
@@ -1070,64 +1600,80 @@ async fn download_to_path(
     path: &Path,
     arc: &Arc<Mutex<UpdateStateInner>>,
 ) -> Result<(), String> {
-    let client = http_client(600)?;
+    let client = http_client(600, cfg.use_system_proxy)?;
     let tmp_path = path.with_extension("exe.part");
     let _ = fs::remove_file(&tmp_path);
-    let fallback = pending
-        .fallback_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|u| !u.is_empty() && *u != pending.url.as_str());
+    let urls = pending.candidate_urls_for_attempt(&pending.url);
 
-    let primary = download_once(
-        app,
-        &client,
-        &pending.url,
-        pending.api_asset,
-        &cfg.token,
-        pending,
-        &tmp_path,
-        arc,
-    )
-    .await;
-    match primary {
-        Ok(()) => {}
-        Err(first_err) => {
-            let _ = fs::remove_file(&tmp_path);
-            match (first_err, fallback) {
-                (DownloadFail::Retriable(_), Some(fb_url)) => {
-                    log_update("安装包 API 下载失败或限流，回退 browser_download_url 直链（免 token）");
-                    if let Err(e) = download_once(
-                        app,
-                        &client,
-                        fb_url,
-                        false,
-                        "", // 直链回退不带 token、不带 octet-stream Accept
-                        pending,
-                        &tmp_path,
-                        arc,
-                    )
-                    .await
-                    {
-                        let _ = fs::remove_file(&tmp_path);
-                        return Err(format!("{}{}", e.msg(), manual_download_hint(pending)));
+    let mut last_err: Option<String> = None;
+    let mut last_is_hash_mismatch = false;
+    for (idx, url) in urls.iter().enumerate() {
+        let is_first = idx == 0;
+        let use_api_headers = is_first && pending.api_asset;
+        let use_token = if is_first { cfg.token.as_str() } else { "" };
+        if !is_first {
+            log_update(&format!("安装包切换第 {}/{} 候选下载源重试", idx + 1, urls.len()));
+        }
+        let _ = fs::remove_file(&tmp_path);
+        match download_once(
+            app,
+            &client,
+            url,
+            use_api_headers,
+            use_token,
+            pending,
+            &tmp_path,
+            arc,
+        )
+        .await
+        {
+            Ok(()) => {
+                if fs::rename(&tmp_path, path).is_err() {
+                    let _ = fs::copy(&tmp_path, path);
+                    let _ = fs::remove_file(&tmp_path);
+                    if !path.is_file() {
+                        return Err(format!("保存安装包失败{}", manual_download_hint(pending)));
                     }
                 }
-                (e, _) => {
-                    let _ = fs::remove_file(&tmp_path);
-                    return Err(format!("{}{}", e.msg(), manual_download_hint(pending)));
-                }
+                return Ok(());
+            }
+            Err(DownloadFail::Fatal(msg)) => {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(format!("{}{}", msg, manual_download_hint(pending)));
+            }
+            Err(DownloadFail::Retriable(msg)) => {
+                last_is_hash_mismatch = msg.contains("SHA-256");
+                last_err = Some(msg);
             }
         }
     }
-    if fs::rename(&tmp_path, path).is_err() {
-        let _ = fs::copy(&tmp_path, path);
-        let _ = fs::remove_file(&tmp_path);
-        if !path.is_file() {
-            return Err(format!("保存安装包失败{}", manual_download_hint(pending)));
+    let _ = fs::remove_file(&tmp_path);
+    let msg = if last_is_hash_mismatch {
+        format!(
+            "下载文件哈希与签名清单不一致（SHA-256 校验失败，已删除下载文件并拒绝安装，疑似源返回错误或内容被篡改）"
+        )
+    } else {
+        last_err.unwrap_or_else(|| "下载安装包失败：无可用下载地址".into())
+    };
+    Err(format!("{}{}", msg, manual_download_hint(pending)))
+}
+
+impl PendingUpdate {
+    /// 统一候选序列：优先 `candidate_urls`；为空时回落 `[url]`，并去空去重保持顺序。
+    fn candidate_urls_for_attempt(&self, primary: &str) -> Vec<String> {
+        let mut out = self.candidate_urls.clone();
+        if out.is_empty() {
+            out.push(primary.to_string());
         }
+        out.into_iter()
+            .filter(|u| !u.trim().is_empty())
+            .fold(Vec::new(), |mut acc, u| {
+                if !acc.contains(&u) {
+                    acc.push(u);
+                }
+                acc
+            })
     }
-    Ok(())
 }
 
 async fn download_to_temp(
@@ -1735,6 +2281,16 @@ mod tests {
             self.headers.push((k.to_string(), v.to_string()));
             self
         }
+        fn redirect(location: &str) -> Self {
+            Self {
+                status: 302,
+                headers: vec![
+                    ("Location".into(), location.to_string()),
+                    ("Content-Type".into(), "text/plain".into()),
+                ],
+                body: b"Found".to_vec(),
+            }
+        }
     }
 
     struct MockServer {
@@ -1894,6 +2450,20 @@ mod tests {
     }
 
     fn github_release_json(base: &str, version: &str, pkg_name: &str) -> Value {
+        github_release_json_with_browser(base, version, pkg_name, false)
+    }
+
+    fn github_release_json_with_browser(
+        base: &str,
+        version: &str,
+        pkg_name: &str,
+        real_github_browser: bool,
+    ) -> Value {
+        let pkg_browser = if real_github_browser {
+            format!("https://github.com/LXH-coding/verifytool-v3/releases/download/v{version}/{pkg_name}")
+        } else {
+            format!("{base}/dl/pkg.exe")
+        };
         json!({
             "tag_name": format!("v{version}"),
             "body": "mock notes",
@@ -1908,7 +2478,7 @@ mod tests {
                 {
                     "name": pkg_name,
                     "url": format!("{base}/api-asset/pkg.exe"),
-                    "browser_download_url": format!("{base}/dl/pkg.exe"),
+                    "browser_download_url": pkg_browser,
                     "size": 64
                 }
             ]
@@ -1989,9 +2559,13 @@ mod tests {
             assert_eq!(pending.info.version, "9.9.9");
             assert!(pending.api_asset);
             assert_eq!(pending.url, format!("{}/api-asset/pkg.exe", server.base_url));
+            // 非 github.com 的 browser_download_url 不拼公网镜像，候选为 [api, 直连]
             assert_eq!(
-                pending.fallback_url.as_deref(),
-                Some(format!("{}/dl/pkg.exe", server.base_url).as_str())
+                pending.candidate_urls,
+                vec![
+                    format!("{}/api-asset/pkg.exe", server.base_url),
+                    format!("{}/dl/pkg.exe", server.base_url),
+                ]
             );
             assert_eq!(pending.info.sha256, fx.pkg_sha);
 
@@ -2203,7 +2777,10 @@ mod tests {
             },
             url: format!("{}{}", srv1.base_url, pkg_url),
             api_asset: true,
-            fallback_url: Some(format!("{}{}", srv1.base_url, fb_path)),
+            candidate_urls: vec![
+                format!("{}{}", srv1.base_url, pkg_url),
+                format!("{}{}", srv1.base_url, fb_path),
+            ],
         };
         let cfg = UpdateConfig {
             token: "dummy-should-not-go-to-fallback".into(),
@@ -2238,7 +2815,10 @@ mod tests {
         });
         let mut p2 = pending.clone();
         p2.url = format!("{}/api-asset/pkg.exe", srv2.base_url);
-        p2.fallback_url = Some(format!("{}/dl/pkg.exe", srv2.base_url));
+        p2.candidate_urls = vec![
+            format!("{}/api-asset/pkg.exe", srv2.base_url),
+            format!("{}/dl/pkg.exe", srv2.base_url),
+        ];
         p2.info.html_url = format!("{}/releases/tag/v9.9.9", srv2.base_url);
         let dest2 = std::env::temp_dir().join(format!(
             "verifytool-test-fallback-fail-{}-{}.exe",
@@ -2258,7 +2838,8 @@ mod tests {
         assert!(err.contains(&p2.info.html_url), "错误应附手动下载 html_url：{err}");
         assert!(!dest2.exists() && !dest2.with_extension("exe.part").exists());
 
-        // 3) 主路径内容 SHA-256 不符 → 直接拒绝（不盲目回退下载同哈希的不可信内容），删除 .part
+        // 3) 主路径内容 SHA-256 不符 → 自动切下一候选源成功（哈希校验保证坏文件绝不落盘），删除坏 .part
+        let payload_for_srv3 = payload.clone();
         let srv3 = MockServer::start(move |req| match req.path.as_str() {
             "/api-asset/pkg.exe" => MockResp {
                 status: 200,
@@ -2268,20 +2849,23 @@ mod tests {
             "/dl/pkg.exe" => MockResp {
                 status: 200,
                 headers: vec![],
-                body: payload.clone(),
+                body: payload_for_srv3.clone(),
             },
             _ => MockResp::json(404, &json!({})),
         });
         let mut p3 = pending.clone();
         p3.url = format!("{}/api-asset/pkg.exe", srv3.base_url);
-        p3.fallback_url = Some(format!("{}/dl/pkg.exe", srv3.base_url));
+        p3.candidate_urls = vec![
+            format!("{}/api-asset/pkg.exe", srv3.base_url),
+            format!("{}/dl/pkg.exe", srv3.base_url),
+        ];
         let dest3 = std::env::temp_dir().join(format!(
             "verifytool-test-badhash-{}-{}.exe",
             std::process::id(),
             now_secs()
         ));
         let _ = fs::remove_file(&dest3);
-        let err = runtime()
+        runtime()
             .block_on(download_to_path(
                 None,
                 &UpdateConfig::default(),
@@ -2289,9 +2873,412 @@ mod tests {
                 &dest3,
                 &arc,
             ))
-            .unwrap_err();
-        assert!(err.contains("SHA-256"), "哈希不符必须明确拒绝：{err}");
-        assert!(!dest3.exists() && !dest3.with_extension("exe.part").exists());
-        assert!(!srv3.recorded().iter().any(|r| r.path == "/dl/pkg.exe"));
+            .unwrap();
+        assert_eq!(fs::read(&dest3).unwrap(), payload);
+        assert!(!dest3.with_extension("exe.part").exists());
+        assert!(srv3.recorded().iter().any(|r| r.path == "/dl/pkg.exe"));
+        let _ = fs::remove_file(&dest3);
     }
+
+    // ---------------- 国内网络加固新增测试（全部离线本地 mock） ----------------
+
+    #[test]
+    fn proxy_server_and_override_parsing_rules() {
+        assert_eq!(
+            parse_proxy_server("127.0.0.1:7890").as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            parse_proxy_server("http://127.0.0.1:7890").as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            parse_proxy_server("http=127.0.0.1:7890;https=127.0.0.1:7891;socks=127.0.0.1:7892").as_deref(),
+            Some("http://127.0.0.1:7891")
+        );
+        assert_eq!(
+            parse_proxy_server("http=127.0.0.1:7890;socks=127.0.0.1:7892").as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(parse_proxy_server("").as_deref(), None);
+        assert_eq!(parse_proxy_server("   ").as_deref(), None);
+        assert_eq!(parse_proxy_server("socks5://127.0.0.1:7892").as_deref(), None);
+
+        assert!(parse_proxy_override_bypass("127.0.0.1", ""));
+        assert!(parse_proxy_override_bypass("localhost", ""));
+        assert!(parse_proxy_override_bypass("[::1]", ""));
+        assert!(parse_proxy_override_bypass("127.0.0.2", ""));
+        assert!(parse_proxy_override_bypass("myhost", "localhost;127.*;<local>"));
+        assert!(!parse_proxy_override_bypass("example.com", "localhost;127.*;<local>"));
+        assert!(!parse_proxy_override_bypass("github.com", "localhost;127.*;<local>"));
+
+        // 代理选择优先级与开关：本地强制直连、env 优先于系统代理、开关关闭不用系统代理
+        let sys = Some(("127.0.0.1:7890".to_string(), "<local>".to_string()));
+        assert_eq!(
+            select_proxy_for_host("github.com", true, &None, &sys).as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        assert_eq!(
+            select_proxy_for_host("github.com", false, &None, &sys),
+            None
+        );
+        let env_p = Some("http://127.0.0.1:8888".to_string());
+        assert_eq!(
+            select_proxy_for_host("github.com", false, &env_p, &sys).as_deref(),
+            Some("http://127.0.0.1:8888")
+        );
+        for local in ["127.0.0.1", "localhost", "::1", "[::1]"] {
+            assert_eq!(select_proxy_for_host(local, true, &env_p, &sys), None);
+        }
+    }
+
+    #[test]
+    fn local_requests_never_use_proxy_even_with_fake_proxy_configured() {
+        let server = MockServer::start(|req| {
+            assert_eq!(req.path, "/ping");
+            MockResp {
+                status: 200,
+                headers: vec![],
+                body: b"direct-ok".to_vec(),
+            }
+        });
+        // 假代理指向不可达地址 127.0.0.1:1：若本地地址被错误代理拦截，请求必失败
+        let client = http_client_with_proxy(
+            5,
+            true,
+            Some("http://127.0.0.1:1".to_string()),
+            Some(("127.0.0.1:1".to_string(), String::new())),
+        )
+        .unwrap();
+        let rt = runtime();
+        let text = rt.block_on(async {
+            client
+                .get(format!("{}/ping", server.base_url))
+                .send()
+                .await
+                .unwrap()
+                .text()
+                .await
+                .unwrap()
+        });
+        assert_eq!(text, "direct-ok");
+    }
+
+    #[test]
+    fn installer_mirror_candidates_and_toggle() {
+        let fx = make_fixture("9.9.9");
+        let fx_feed = fx.feed_text.clone();
+        let fx_pkg = fx.pkg_name.clone();
+        let server = MockServer::start(move |req| match req.path.as_str() {
+            "/repos/LXH-coding/verifytool-v3/releases/latest" => {
+                let base = format!("http://{}", req.header("host").unwrap_or(""));
+                MockResp::json(
+                    200,
+                    &github_release_json_with_browser(&base, "9.9.9", &fx_pkg, true),
+                )
+            }
+            "/api-asset/latest.json" => MockResp {
+                status: 200,
+                headers: vec![("Content-Type".into(), "application/json".into())],
+                body: fx_feed.clone().into_bytes(),
+            },
+            _ => MockResp::json(404, &json!({})),
+        });
+        let browser = format!(
+            "https://github.com/LXH-coding/verifytool-v3/releases/download/v9.9.9/{}",
+            fx.pkg_name
+        );
+        let expected_mirror = format!("{DEFAULT_MIRROR_PREFIX}{browser}");
+        let expected_direct = browser.clone();
+
+        let cfg_on = UpdateConfig {
+            api_base: server.base_url.clone(),
+            enable_mirror: true,
+            ..Default::default()
+        };
+        let p_on = runtime()
+            .block_on(fetch_pending_with_pubkey(&cfg_on, &fx.pub_hex))
+            .unwrap();
+        assert_eq!(
+            p_on.candidate_urls,
+            vec![
+                format!("{}/api-asset/pkg.exe", server.base_url),
+                expected_direct.clone(),
+                expected_mirror.clone(),
+            ]
+        );
+
+        let cfg_off = UpdateConfig {
+            api_base: server.base_url.clone(),
+            enable_mirror: false,
+            ..Default::default()
+        };
+        let p_off = runtime()
+            .block_on(fetch_pending_with_pubkey(&cfg_off, &fx.pub_hex))
+            .unwrap();
+        assert_eq!(
+            p_off.candidate_urls,
+            vec![
+                format!("{}/api-asset/pkg.exe", server.base_url),
+                expected_direct,
+            ]
+        );
+        assert!(!p_off.candidate_urls.iter().any(|u| u.contains("ghproxy")));
+    }
+
+    #[test]
+    fn tag_fallback_on_rate_limit_via_302_redirect() {
+        let fx = make_fixture("9.9.9");
+        let fx_feed_outer = fx.feed_text.clone();
+        let fx_feed = fx.feed_text.clone();
+        let fx_pkg = fx.pkg_name.clone();
+        let fx_bytes = fx.payload.clone();
+        // 一个本地 mock 同时充当 api_base（返回 403 限流）、web_base（网页 302 → tag）与镜像前缀
+        let server = MockServer::start(move |req| {
+            assert!(req.header("authorization").is_none(), "回退链路必须全程匿名");
+            if req.path == "/repos/LXH-coding/verifytool-v3/releases/latest" {
+                return MockResp::json(403, &json!({"message": "API rate limit exceeded"}))
+                    .with_header("x-ratelimit-remaining", "0");
+            }
+            if req.path == "/web/LXH-coding/verifytool-v3/releases/latest" {
+                let base = format!("http://{}", req.header("host").unwrap_or(""));
+                return MockResp::redirect(&format!(
+                    "{base}/web/LXH-coding/verifytool-v3/releases/tag/v9.9.9"
+                ));
+            }
+            if req.path == "/web/LXH-coding/verifytool-v3/releases/tag/v9.9.9" {
+                return MockResp {
+                    status: 200,
+                    headers: vec![("Content-Type".into(), "text/html".into())],
+                    body: b"<html>release page</html>".to_vec(),
+                };
+            }
+            if req.path == "/web/LXH-coding/verifytool-v3/releases/download/v9.9.9/latest.json" {
+                return MockResp {
+                    status: 200,
+                    headers: vec![("Content-Type".into(), "application/json".into())],
+                    body: fx_feed.clone().into_bytes(),
+                };
+            }
+            if let Some(_rest) = req.path.strip_prefix("/mirror/") {
+                if req.path.contains("latest.json") {
+                    return MockResp {
+                        status: 200,
+                        headers: vec![],
+                        body: fx_feed.clone().into_bytes(),
+                    };
+                }
+            }
+            let pkg_path = format!("/web/LXH-coding/verifytool-v3/releases/download/v9.9.9/{fx_pkg}");
+            if req.path == pkg_path {
+                return MockResp {
+                    status: 200,
+                    headers: vec![],
+                    body: fx_bytes.clone(),
+                };
+            }
+            MockResp::json(404, &json!({"message": "not found"}))
+        });
+
+        let web_base = format!("{}/web", server.base_url);
+        let mirror_prefix = format!("{}/mirror/", server.base_url);
+        let cfg = UpdateConfig {
+            api_base: server.base_url.clone(),
+            enable_mirror: true,
+            use_system_proxy: false,
+            ..Default::default()
+        };
+
+        runtime().block_on(async {
+            // 1) 走完整 fetch_pending：mock API 返回 403 限流 → 自动触发 tag 回退 → 302 跟随解析 tag 验签成功
+            let p = fetch_pending_impl(
+                &cfg,
+                &fx.pub_hex,
+                Some(TagFallbackBases {
+                    web_base: web_base.clone(),
+                    mirror_prefix: mirror_prefix.clone(),
+                    jsdelivr_url: String::new(),
+                }),
+            )
+            .await
+            .unwrap();
+            assert_eq!(p.info.version, "9.9.9");
+            assert_eq!(p.info.filename, fx.pkg_name);
+            assert!(!p.api_asset);
+            assert_eq!(p.info.sha256, fx.pkg_sha);
+            assert_eq!(
+                p.info.html_url,
+                format!("https://github.com/LXH-coding/verifytool-v3/releases/tag/v9.9.9")
+            );
+            let direct_pkg = format!(
+                "{web_base}/LXH-coding/verifytool-v3/releases/download/v9.9.9/{}",
+                fx.pkg_name
+            );
+            let mirror_pkg = format!(
+                "{mirror_prefix}{web_base}/LXH-coding/verifytool-v3/releases/download/v9.9.9/{}",
+                fx.pkg_name
+            );
+            assert_eq!(p.candidate_urls, vec![direct_pkg, mirror_pkg]);
+            assert_eq!(p.url, p.candidate_urls[0]);
+
+            // 下载安装包走第一候选成功
+            let arc = Arc::new(Mutex::new(UpdateStateInner::default()));
+            let dest = std::env::temp_dir().join(format!(
+                "verifytool-test-tagfb-{}-{}.exe",
+                std::process::id(),
+                now_secs()
+            ));
+            let _ = fs::remove_file(&dest);
+            download_to_path(None, &cfg, &p, &dest, &arc).await.unwrap();
+            assert_eq!(fs::read(&dest).unwrap(), fx.payload);
+            let _ = fs::remove_file(&dest);
+
+            // 2) 直连 latest.json 404 时，回退镜像前缀拉取 latest.json 验签成功
+            let fx_feed2 = fx_feed_outer.clone();
+            let server_mirror_only = MockServer::start(move |req| {
+                let fx_feed = fx_feed2.clone();
+                let host = req.header("host").unwrap_or("").to_string();
+                if req.path == "/w/LXH-coding/verifytool-v3/releases/latest" {
+                    return MockResp::redirect(&format!("http://{host}/w/LXH-coding/verifytool-v3/releases/tag/v9.9.9"));
+                }
+                if req.path == "/w/LXH-coding/verifytool-v3/releases/tag/v9.9.9" {
+                    return MockResp {
+                        status: 200,
+                        headers: vec![("Content-Type".into(), "text/html".into())],
+                        body: b"<html>tag page</html>".to_vec(),
+                    };
+                }
+                if let Some(rest) = req.path.strip_prefix("/m/") {
+                    if rest.contains("latest.json") {
+                        return MockResp {
+                            status: 200,
+                            headers: vec![],
+                            body: fx_feed.clone().into_bytes(),
+                        };
+                    }
+                }
+                MockResp::json(404, &json!({}))
+            });
+            let wb2 = format!("{}/w", server_mirror_only.base_url);
+            let mp2 = format!("{}/m/", server_mirror_only.base_url);
+            let p2 = fetch_pending_via_tag_fallback(&cfg, &fx.pub_hex, &wb2, &mp2, "")
+                .await
+                .unwrap();
+            assert_eq!(p2.info.version, "9.9.9");
+            let dl_latest_mirror = server_mirror_only
+                .recorded()
+                .into_iter()
+                .any(|r| r.path.starts_with("/m/") && r.path.ends_with("latest.json"));
+            assert!(dl_latest_mirror, "直连失败后应回退镜像拉取 latest.json");
+
+            // 3) 网页重定向也不可达时，走 jsDelivr 探版本号（拼 v<version> tag）拉 latest.json 验签
+            let fx_feed3 = fx_feed_outer.clone();
+            let server_jsd = MockServer::start(move |req| {
+                let fx_feed = fx_feed3.clone();
+                if req.path == "/jsdelivr/resolved" {
+                    return MockResp::json(200, &json!({"version": "9.9.9"}));
+                }
+                if req.path == "/web/LXH-coding/verifytool-v3/releases/latest" {
+                    return MockResp::json(404, &json!({}));
+                }
+                if req.path == "/web/LXH-coding/verifytool-v3/releases/download/v9.9.9/latest.json" {
+                    return MockResp {
+                        status: 200,
+                        headers: vec![],
+                        body: fx_feed.clone().into_bytes(),
+                    };
+                }
+                MockResp::json(404, &json!({}))
+            });
+            let wb3 = format!("{}/web", server_jsd.base_url);
+            let jsd3 = format!("{}/jsdelivr/resolved", server_jsd.base_url);
+            let p3 = fetch_pending_via_tag_fallback(&cfg, &fx.pub_hex, &wb3, "", &jsd3)
+                .await
+                .unwrap();
+            assert_eq!(p3.info.version, "9.9.9");
+        });
+
+        // 确认：API 配额接口仅最初探测了 1 次（403），后续 tag 回退全程走网页与直链/镜像，未再消耗 API 配额
+        let api_reqs = server
+            .recorded()
+            .into_iter()
+            .filter(|r| r.path.starts_with("/repos/") || r.path.starts_with("/api-asset/"))
+            .count();
+        assert_eq!(api_reqs, 1, "tag 回退过程除初始限流探测外不应再请求 API 配额接口");
+
+        // 补充：验签篡改拒绝（tag 正确但 Feed 签名被篡改时回退整体报错，绝不返回未验签 PendingUpdate）
+        let bad_server = MockServer::start(|req| {
+            if req.path.ends_with("/releases/latest") {
+                let host = req.header("host").unwrap_or("").to_string();
+                return MockResp::redirect(&format!(
+                    "http://{host}/LXH-coding/verifytool-v3/releases/tag/v9.9.9"
+                ));
+            }
+            MockResp {
+                status: 200,
+                headers: vec![],
+                body: b"{\"version\":\"9.9.9\"}".to_vec(),
+            }
+        });
+        let cfg_bad = UpdateConfig {
+            enable_mirror: false,
+            use_system_proxy: false,
+            ..Default::default()
+        };
+        let err = runtime()
+            .block_on(fetch_pending_via_tag_fallback(
+                &cfg_bad,
+                "0000000000000000000000000000000000000000000000000000000000000000",
+                &bad_server.base_url,
+                "",
+                "",
+            ))
+            .unwrap_err();
+        assert!(err.contains("签名") || err.contains("signed") || err.contains("失败"), "错误文案：{err}");
+    }
+
+    #[test]
+    fn all_candidates_hash_mismatch_rejects_without_residue() {
+        let payload = b"MZ-real-installer".to_vec();
+        let sha = sha256_hex(&payload);
+        let srv = MockServer::start(|_req| {
+            // 模拟源返回 HTML 错误页但 HTTP 200
+            MockResp {
+                status: 200,
+                headers: vec![("Content-Type".into(), "text/html".into())],
+                body: b"<html>mirror error page</html>".to_vec(),
+            }
+        });
+        let u1 = format!("{}/dl1/pkg.exe", srv.base_url);
+        let u2 = format!("{}/dl2/pkg.exe", srv.base_url);
+        let pending = PendingUpdate {
+            info: ReleaseInfo {
+                version: "9.9.9".into(),
+                filename: "pkg.exe".into(),
+                sha256: sha,
+                html_url: format!("{}/releases", srv.base_url),
+                ..Default::default()
+            },
+            url: u1.clone(),
+            api_asset: false,
+            candidate_urls: vec![u1, u2],
+        };
+        let dest = std::env::temp_dir().join(format!(
+            "verifytool-test-allbadhash-{}-{}.exe",
+            std::process::id(),
+            now_secs()
+        ));
+        let _ = fs::remove_file(&dest);
+        let arc = Arc::new(Mutex::new(UpdateStateInner::default()));
+        let err = runtime()
+            .block_on(download_to_path(None, &UpdateConfig::default(), &pending, &dest, &arc))
+            .unwrap_err();
+        assert!(err.contains("哈希") && err.contains("SHA-256") && err.contains("拒绝安装"), "错误文案：{err}");
+        assert!(err.contains(&pending.info.html_url));
+        assert!(!dest.exists() && !dest.with_extension("exe.part").exists());
+        // 两个候选都被尝试过
+        let paths: Vec<_> = srv.recorded().into_iter().map(|r| r.path).collect();
+        assert_eq!(paths, vec!["/dl1/pkg.exe", "/dl2/pkg.exe"]);
+    }
+
 }

@@ -19,7 +19,9 @@ pub fn defaults() -> Value {
         "record_key": "account",
         "update": {
             "auto_check": true,
-            "mode": "confirm"
+            "mode": "confirm",
+            "use_system_proxy": true,
+            "enable_mirror": true
         },
         "last_update_check": 0
     })
