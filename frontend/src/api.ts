@@ -61,7 +61,7 @@ export async function saveSettings(settings: AppSettings): Promise<AppSettings> 
 }
 
 export async function appInfo(): Promise<{ name: string; version: string }> {
-  if (!isTauri) return { name: "通用核对工具", version: "3.1.3" };
+  if (!isTauri) return { name: "通用核对工具", version: "3.1.4" };
   return invoke<{ name: string; version: string }>("app_info");
 }
 
@@ -97,7 +97,7 @@ function mockUpdateSnapshot(): UpdateSnapshot {
     download_path: null,
     progress: null,
     last_checked: 0,
-    current_version: "3.1.3",
+    current_version: "3.1.4",
     pending_on_exit: false,
     can_install: false,
   };

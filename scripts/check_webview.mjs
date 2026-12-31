@@ -1,6 +1,6 @@
 // 通过 WebView2 远程调试 (CDP) 验证 v3 Tauri 应用（安装版/开发构建均可）：
 //   - 页面渲染（本地 OCR 主解析，无内网模型/Qwen 残留）
-//   - 真实 Tauri invoke：app_info / rpc ping（3.1.3）/ inspect / infer_mapping / compare
+//   - 真实 Tauri invoke：app_info / rpc ping（3.1.4）/ inspect / infer_mapping / compare
 //   - 设置面板「比对与对齐」「软件更新」区（无模型配置/安全模式开关）
 //   - 页面截图保存
 // 环境变量：
@@ -146,8 +146,8 @@ async function main() {
       cmp?.summary?.ok === 32 && cmp?.summary?.total === 32 &&
       cmp?.summary?.unmatched === 0 && cmp?.summary?.file2_only === 0
     );
-    const ok = renderOk && pong?.pong === true && pong?.version === "3.1.3" &&
-      String(info?.version || "") === "3.1.3" &&
+    const ok = renderOk && pong?.pong === true && pong?.version === "3.1.4" &&
+      String(info?.version || "") === "3.1.4" &&
       fixtureOk && settingsOk && upd?.current_version === info?.version;
     console.log(ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;

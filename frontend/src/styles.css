@@ -607,6 +607,7 @@ button.sum-metric:active { transform: scale(0.97); }
 .set-row.col { flex-direction: column; align-items: stretch; gap: 6px; padding: 12px 17px; }
 .set-row + .set-row { border-top: 1px solid var(--separator); }
 .set-label { font-size: 14px; color: var(--label); }
+.set-switch-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .set-help { font-size: 12px; line-height: 16px; color: var(--label-2); }
 .input {
   width: 100%; height: 32px; padding: 0 10px; border-radius: var(--radius-sm);

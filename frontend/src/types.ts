@@ -159,6 +159,8 @@ export type UpdateSnapshot = {
 export type UpdateSettings = {
   auto_check?: boolean;
   mode?: "confirm" | "auto" | string;
+  use_system_proxy?: boolean;
+  enable_mirror?: boolean;
 };
 
 export type AppSettings = {
