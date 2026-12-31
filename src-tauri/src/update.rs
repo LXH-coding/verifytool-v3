@@ -1101,7 +1101,6 @@ async fn download_to_path(
                         app,
                         &client,
                         fb_url,
-
                         false,
                         "", // 直链回退不带 token、不带 octet-stream Accept
                         pending,

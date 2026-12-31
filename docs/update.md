@@ -81,7 +81,7 @@ print(key.public_key().public_bytes(serialization.Encoding.Raw, serialization.Pu
 | Secret | 是否必需 | 内容 |
 |---|---|---|
 | `UPDATE_SIGNING_KEY` | **必需**（本地签名发布仍是正式流程，CI 为手动兜底） | `.secrets/update_ed25519_private.pem` 的全文（PEM） |
-| `UPDATE_DEFAULTS_JSON` | 可选 | 非敏感 JSON，如 `{"repo_owner":"LXH-coding","repo_name":"verifytool-v3"}`；`release.yml` 在该 Secret 为空时自动写入这份默认 JSON（无 token），不再报错退出 |
+| `UPDATE_DEFAULTS_JSON` | 可选 | 非敏感 JSON，如 `{"repo_owner":"LXH-coding","repo_name":"verifytool-v3"}`；`release.yml` 无论该 Secret 是否设置都会解析并只白名单提取 `repo_owner`/`repo_name`/`feed_url`（缺失/解析失败回落 `LXH-coding` / `verifytool-v3`），强制剔除 `token` 后写入，绝不把 Secret 里残留的历史 token 打进安装包 |
 
 写入命令示例（值不出现在输出中）：
 
@@ -123,7 +123,7 @@ python scripts/publish_release.py --version 3.1.3 --repo LXH-coding/verifytool-v
 
 - v3 发布由**本地发布脚本**完成：`scripts/build_release.py` + `scripts/publish_release.py` 是唯一发布者；
 - `.github/workflows/release.yml` 仅保留手动 `workflow_dispatch` 触发作为兜底（已移除 `push: tags: v*`，推送 tag / `gh release create` 不再触发 CI，避免失败 run 与 `--clobber` 竞态）；
-- 若手动触发 CI 兜底（在默认分支 `main` 上运行）：版本号从 `src-tauri/tauri.conf.json` 读取（不使用 `github.ref_name`，避免把分支名当成版本）；workflow 顶部统一设置 `PYTHONUTF8=1` / `PYTHONIOENCODING=utf-8`，Core tests 步骤同样设置这两个环境变量并使用 `python -X utf8`（防止 Windows 控制台 cp1252 打印 ✓ 报 `UnicodeEncodeError`）。其余步骤：安装依赖 → 用 Secrets 写入 gitignored 的内置配置与私钥（`UPDATE_SIGNING_KEY` 必需；`UPDATE_DEFAULTS_JSON` 可选，为空自动写无 token 默认配置）→ 跑核心测试 → `build_release.py` → `publish_release.py`（`GITHUB_TOKEN`）。CI 会用 `--clobber` 重新构建并覆盖同版本资产，**禁止与本地发布同时执行**；
+- 若手动触发 CI 兜底（在默认分支 `main` 上运行）：版本号从 `src-tauri/tauri.conf.json` 读取（不使用 `github.ref_name`，避免把分支名当成版本）；workflow 顶部统一设置 `PYTHONUTF8=1` / `PYTHONIOENCODING=utf-8`，Core tests 步骤同样设置这两个环境变量并使用 `python -X utf8`（防止 Windows 控制台 cp1252 打印 ✓ 报 `UnicodeEncodeError`）。其余步骤：安装依赖 → 用 Secrets 写入 gitignored 的内置配置与私钥（`UPDATE_SIGNING_KEY` 必需；`UPDATE_DEFAULTS_JSON` 可选，CI 会白名单过滤并剔除 `token`（缺失字段回落默认仓库））→ 跑核心测试 → `build_release.py` → `publish_release.py`（`GITHUB_TOKEN`）。CI 会用 `--clobber` 重新构建并覆盖同版本资产，**禁止与本地发布同时执行**；
 - 历史记录：v3.0.0 的 3 次 tag 触发 run 均因 cp1252 打印 `✓` 触发 `UnicodeEncodeError` 失败，Release 由本地 `publish_release.py` 创建。
 
 ### 3.3 latest.json 格式
