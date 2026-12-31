@@ -59,7 +59,7 @@ D:\python.exe -X utf8 scripts\verify_package.py
 | `src-tauri/src/update.rs` | 自动更新：配置/Feed 解析/验签/SHA-256/流式下载/进度事件/更新助手 `--apply-update`/回滚/日志/单测 |
 | `src-tauri/src/settings.rs` | 设置默认值（`update.auto_check/mode`、`last_update_check`、`confidence_low` 等）；数据目录固定 appData（`data_dir_headless` 供更新助手） |
 | `src-tauri/src/sidecar.rs` | sidecar 生命周期管理（启动/JSON-lines RPC/超时/日志/崩溃重启/退出清理） |
-| `scripts/build_release.py` / `publish_release.py` | 构建 NSIS + 生成签名 `latest.json` / gh 发布私有 Release |
+| `scripts/build_release.py` / `publish_release.py` | 构建 NSIS + 生成签名 `latest.json` / gh 发布 GitHub 公开 Release |
 | `scripts/build_sidecar.py` | PyInstaller onedir：`--collect-data rapidocr`、保留 cv2/numpy/onnxruntime/rapidocr、prune opencv ffmpeg DLL、CRT 覆盖 |
 | `scripts/verify_package.py` | 发布产物/静默安装/签名/冻结 sidecar 含本地 OCR 依赖与 PP-OCRv6 模型（含裁剪 rec medium）/冒烟校验 |
 | `scripts/eval_ocr.py` | 本地 OCR 引擎评测（准确率 / CER / 耗时 / 内存；分全页/2x/3x 裁剪指标；baseline 显式 small、crop_rec_medium 等变体） |
@@ -76,7 +76,7 @@ D:\python.exe -X utf8 scripts\verify_package.py
 7. **新增格式只加 parser 注册**（`PARSERS`），**新增抽取方式只加 extractor 注册**（`EXTRACTORS`：rule/ocr），不改 `matching`。
 8. **配置驱动**：字段别名/阈值/切段/OCR 参数在 `config/defaults.yaml`。
 9. **原始值 + 归一化值双留档**；任务可追溯（SQLite + JSONL 审计）。
-10. **密钥红线**：`update_defaults.json`、`.secrets/` 全部 gitignored；不得打印/提交/写入日志/前端；更新 Token 只读且只用于下载私有 Release。
+10. **密钥红线**：更新链路默认免 Token；私钥 `.secrets/` 绝不提交/打印/写入日志/前端；`update_defaults.json`（gitignored）只允许含 `repo_owner`/`repo_name` 等非敏感公开配置，**严禁写入真实 PAT/token**。
 11. **更新安全红线**：验签消息必须是 `"app release <version>\n" + signed.sums`；签名失败/缺失、资产哈希与签名清单不符、版本低于 3.0.0、版本不新于当前 → 一律拒绝；安装前再次校验 SHA-256；安装失败必须回滚 `.old` 并重启旧版；不动用户数据目录。
 12. **数据目录**：`settings::data_dir` 固定 `%APPDATA%\com.verifytool.desktop`（settings.json / tasks.db / logs / audit），不得写安装目录。
 13. **安装形态**：仅 NSIS 用户级（`installMode=currentUser`），无 MSI/便携包；升级用 `/S /D=<安装目录>` 静默覆盖。
@@ -89,7 +89,7 @@ D:\python.exe -X utf8 scripts\verify_package.py
 |---|---|---|
 | `core\tests\test_core_contracts.py` | 核心契约：数据契约与旧来源值（mineru/model）→`ocr` 兼容、校验、低置信 pending、长图切段、本地质量守卫（风险页/歧义降级）、引擎参数（裁剪 rec medium/无 det）、按需精识/空白短路/批量顺序/前景收紧/有表格线页账号强制裁剪、注册表/配置、存储、表格端到端、页编号统一、文件1 主体、自动映射（纯本地）、缓存 | 秒级 |
 | `core\tests\test_rpc_protocol.py` | sidecar 协议（ping 3.1.3 / model_info 已移除 / headers / inspect / infer_mapping / extract / compare / 错误 / shutdown） | 秒级 |
-| `cd src-tauri && cargo test --lib` | 4 项：版本比较、SHA256SUMS 解析、验签往返与篡改拒绝、Feed 解析（篡改哈希/缺签名/清单未覆盖安装包拒绝） | 编译后秒级 |
+| `cd src-tauri && cargo test --lib` | 10 项：版本比较、SHA256SUMS 解析、验签往返与篡改拒绝、Feed 解析（篡改哈希/缺签名/清单未覆盖安装包拒绝）+ 公开仓免 Token/401 去 token 匿名重试/限流与直链回退/配置合并本地 mock 测试 | 编译后秒级 |
 | 真实课酬 PDF × xlsx | 32/32 一致、合计 36290 双向对平（本地 OCR 离线主解析，2 页扫描件冷启动约 54–71s；缓存后秒级） | 慢（离线） |
 | 真实长截图 × xls（122 条） | 122/122 一致、无待确认；冷启动约 78–83s（按需精识）；真实夹具不入库 | 慢（离线） |
 | `node scripts/check_contrast.mjs` | 37 组文字配色对比度全部 ≥4.5:1 | 秒级 |
@@ -99,8 +99,9 @@ D:\python.exe -X utf8 scripts\verify_package.py
 
 ## 5. 更新内置配置与自动更新
 
-- `src-tauri/resources/update_defaults.json`：`repo_owner`、`repo_name`、只读 `token`；gitignore，随安装包分发。
-- 优先级：内置默认文件 → 环境变量（`VERIFYTOOL_UPDATE_*`，调试用）。
+- `src-tauri/resources/update_defaults.json`（gitignored，随安装包分发）只需 `{"repo_owner": "LXH-coding", "repo_name": "verifytool-v3"}`（仅非敏感公开配置，严禁写 token）；代码已内置同样默认值作为兜底。
+- 更新源优先级：内置默认文件 → 设置项（`repo_owner`/`repo_name`/`feed_url`）→ 环境变量（`VERIFYTOOL_UPDATE_*`，调试用）。
+- 仓库已公开：**更新 Token 已不需要**（仅调试覆盖保留；若配置了非空 `token` 且请求返回 401，客户端自动去 token 匿名重试一次）。安装包优先走 API 资产地址（`asset.url` + `Accept: application/octet-stream`，302 跳 `release-assets.githubusercontent.com` 直连友好），网络/限流失败回退公开 `browser_download_url`；ed25519 验签与 SHA-256 校验不变。
 - 更新公钥内置 `src-tauri/src/update.rs::UPDATE_PUBLIC_KEY_HEX`；私钥只在 `.secrets/`（gitignored，不得读取/打印/提交）。
 
 ## 6. 文档地图

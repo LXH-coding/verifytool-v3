@@ -1,7 +1,8 @@
-//! 自动更新（v3）：私有 GitHub Releases / 静态签名 Feed + ed25519 验签 + SHA-256 + NSIS 静默覆盖 + 回滚。
+//! 自动更新（v3）：公开 GitHub 仓库 Releases（默认免 Token，兼容静态 Feed）+ ed25519 验签 + SHA-256 + NSIS 静默覆盖 + 回滚。
 //!
-//! - 更新源：内置 `update_defaults.json`（gitignore：repo_owner/repo_name/只读 token/可选 feed_url），
-//!   支持环境变量 `VERIFYTOOL_UPDATE_REPO / TOKEN / FEED / API_BASE` 覆盖（测试用）；
+//! - 更新源：内置 `update_defaults.json`（gitignore：仅 repo_owner/repo_name 等非敏感公开配置，可选 feed_url；严禁写真实 token），
+//!   未配置时默认回落 `LXH-coding/verifytool-v3`；默认不带 token 匿名请求，配置的 token 仅在显式调试覆盖时使用，
+//!   且带 token 收到 HTTP 401 会自动去 token 匿名重试一次；支持环境变量 `VERIFYTOOL_UPDATE_REPO / TOKEN / FEED / API_BASE` 覆盖（测试用）；
 //! - 签名：ed25519 对 `"app release <version>\n" + sums` 验签（公钥内置源码，私钥仅本地 .secrets 与 CI secret）；
 //! - 安装：下载 NSIS 安装包到临时目录 → 校验 SHA-256 → 复制当前 exe 为更新助手
 //!   （`--apply-update` 模式）→ 主程序退出 → 助手备份安装目录为 `.old` → 静默运行安装包 `/S`
@@ -29,16 +30,30 @@ pub const FIRST_SIGNED_VERSION: &str = "3.0.0";
 const CHECK_INTERVAL_SECS: u64 = 6 * 3600;
 const MAX_INSTALLER_BYTES: u64 = 600 * 1024 * 1024;
 const DEFAULT_API_BASE: &str = "https://api.github.com";
+const DEFAULT_REPO_OWNER: &str = "LXH-coding";
+const DEFAULT_REPO_NAME: &str = "verifytool-v3";
 
 // ============================================================ 配置
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct UpdateConfig {
     pub repo_owner: String,
     pub repo_name: String,
     pub token: String,
     pub feed_url: String,
     pub api_base: String,
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            repo_owner: DEFAULT_REPO_OWNER.to_string(),
+            repo_name: DEFAULT_REPO_NAME.to_string(),
+            token: String::new(),
+            feed_url: String::new(),
+            api_base: DEFAULT_API_BASE.to_string(),
+        }
+    }
 }
 
 fn defaults_candidates(app: &AppHandle) -> Vec<PathBuf> {
@@ -56,6 +71,60 @@ fn defaults_candidates(app: &AppHandle) -> Vec<PathBuf> {
     out
 }
 
+/// 纯函数：合并内置 JSON 配置与外部非敏感覆盖（`repo_owner`/`repo_name`/`feed_url`），再合并环境变量覆盖。
+/// `env_overrides` 为 `(key, value)` 列表（由 `load_config` 从环境变量收集），便于单测隔离、不污染全局环境变量。
+pub fn build_config(v: &Value, setting_overrides: &Value, env_overrides: &[(&str, &str)]) -> UpdateConfig {
+    let mut merged = v.clone();
+    if !merged.is_object() {
+        merged = json!({});
+    }
+    if let Some(u) = setting_overrides.get("update").or(Some(setting_overrides)) {
+        for key in ["repo_owner", "repo_name", "feed_url"] {
+            if let Some(val) = u.get(key).and_then(|x| x.as_str()) {
+                if !val.is_empty() {
+                    merged[key] = json!(val);
+                }
+            }
+        }
+    }
+    let mut env_map = HashMap::new();
+    for (k, val) in env_overrides {
+        env_map.insert(*k, *val);
+    }
+    let mut put_env = |key: &str, field: &str| {
+        if let Some(s) = env_map.get(key).filter(|s| !s.is_empty()) {
+            merged[field] = json!(s);
+        }
+    };
+    put_env("VERIFYTOOL_UPDATE_TOKEN", "token");
+    put_env("VERIFYTOOL_UPDATE_FEED", "feed_url");
+    put_env("VERIFYTOOL_UPDATE_API_BASE", "api_base");
+    if let Some(s) = env_map.get("VERIFYTOOL_UPDATE_REPO").filter(|s| !s.is_empty()) {
+        if let Some((owner, name)) = s.split_once('/') {
+            merged["repo_owner"] = json!(owner);
+            merged["repo_name"] = json!(name);
+        }
+    }
+    let non_empty_or = |key: &str, default: &str| -> String {
+        merged[key]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default)
+            .to_string()
+    };
+    UpdateConfig {
+        repo_owner: non_empty_or("repo_owner", DEFAULT_REPO_OWNER),
+        repo_name: non_empty_or("repo_name", DEFAULT_REPO_NAME),
+        // 公开仓默认免 Token；token 仅作显式调试/兼容字段保留
+        token: merged["token"].as_str().unwrap_or("").trim().to_string(),
+        feed_url: merged["feed_url"].as_str().unwrap_or("").trim().to_string(),
+        api_base: non_empty_or("api_base", DEFAULT_API_BASE)
+            .trim_end_matches('/')
+            .to_string(),
+    }
+}
+
 pub fn load_config(app: &AppHandle) -> UpdateConfig {
     let mut v = json!({});
     for p in defaults_candidates(app) {
@@ -66,50 +135,19 @@ pub fn load_config(app: &AppHandle) -> UpdateConfig {
             }
         }
     }
-    // 设置页只允许覆盖非敏感项（仓库名 / 静态 feed 地址）
-    if let Some(u) = crate::settings::load(app).get("update") {
-        for key in ["repo_owner", "repo_name", "feed_url"] {
-            if let Some(val) = u.get(key).and_then(|x| x.as_str()) {
-                if !val.is_empty() {
-                    v[key] = json!(val);
-                }
-            }
-        }
-    }
-    if let Ok(s) = std::env::var("VERIFYTOOL_UPDATE_REPO") {
-        if let Some((owner, name)) = s.split_once('/') {
-            v["repo_owner"] = json!(owner);
-            v["repo_name"] = json!(name);
-        }
-    }
-    if let Ok(s) = std::env::var("VERIFYTOOL_UPDATE_TOKEN") {
-        if !s.is_empty() {
-            v["token"] = json!(s);
-        }
-    }
-    if let Ok(s) = std::env::var("VERIFYTOOL_UPDATE_FEED") {
-        if !s.is_empty() {
-            v["feed_url"] = json!(s);
-        }
-    }
-    if let Ok(s) = std::env::var("VERIFYTOOL_UPDATE_API_BASE") {
-        if !s.is_empty() {
-            v["api_base"] = json!(s);
-        }
-    }
-    let api_base = v["api_base"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_API_BASE)
-        .trim_end_matches('/')
-        .to_string();
-    UpdateConfig {
-        repo_owner: v["repo_owner"].as_str().unwrap_or("").to_string(),
-        repo_name: v["repo_name"].as_str().unwrap_or("").to_string(),
-        token: v["token"].as_str().unwrap_or("").to_string(),
-        feed_url: v["feed_url"].as_str().unwrap_or("").to_string(),
-        api_base,
-    }
+    let settings = crate::settings::load(app);
+    let env_names = [
+        "VERIFYTOOL_UPDATE_REPO",
+        "VERIFYTOOL_UPDATE_TOKEN",
+        "VERIFYTOOL_UPDATE_FEED",
+        "VERIFYTOOL_UPDATE_API_BASE",
+    ];
+    let env_pairs: Vec<(&str, String)> = env_names
+        .iter()
+        .filter_map(|name| std::env::var(name).ok().map(|val| (*name, val)))
+        .collect();
+    let env_refs: Vec<(&str, &str)> = env_pairs.iter().map(|(k, val)| (*k, val.as_str())).collect();
+    build_config(&v, &settings, &env_refs)
 }
 
 // ============================================================ 基础工具
@@ -299,6 +337,8 @@ pub struct PendingUpdate {
     pub info: ReleaseInfo,
     pub url: String,
     pub api_asset: bool,
+    /// API 资产下载失败/限流时的回退地址（公开仓 `browser_download_url` 直链）。
+    pub fallback_url: Option<String>,
 }
 
 fn pick_installer(feed: &Value, sums: &HashMap<String, String>) -> Result<(String, Value), String> {
@@ -404,6 +444,13 @@ pub fn parse_signed_feed(
     if url.is_empty() {
         return Err("更新清单缺少安装包下载地址".into());
     }
+    let fallback_url = asset
+        .get("browser_download_url")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|u| resolve_url(feed_url, u))
+        .filter(|u| u != &url);
     let notes = feed.get("notes").and_then(|x| x.as_str()).unwrap_or("").to_string();
     let published_at = feed
         .get("published_at")
@@ -424,6 +471,7 @@ pub fn parse_signed_feed(
         },
         url,
         api_asset,
+        fallback_url,
     })
 }
 
@@ -443,82 +491,150 @@ fn mask_token(text: &str, token: &str) -> String {
     }
 }
 
+/// 匿名 API 限流判定：HTTP 403 且 `x-ratelimit-remaining: 0` 或响应体含 `rate limit`。
+fn is_rate_limited(status: reqwest::StatusCode, headers: &reqwest::header::HeaderMap, body: &str) -> bool {
+    if status.as_u16() != 403 {
+        return false;
+    }
+    let remaining_zero = headers
+        .get("x-ratelimit-remaining")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim() == "0")
+        .unwrap_or(false);
+    remaining_zero || body.to_ascii_lowercase().contains("rate limit")
+}
+
+fn http_error_message(context: &str, code: u16, rate_limited: bool, detail: &str) -> String {
+    match code {
+        404 => "检查更新失败：未找到发布版本（仓库暂无 Release 或仓库地址配置有误）".into(),
+        401 => {
+            "检查更新失败：访问更新源未授权（HTTP 401，请检查更新源配置或手动到 Releases 页面下载）".into()
+        }
+        403 if rate_limited => {
+            "检查更新失败：GitHub API 请求频率已达上限（匿名 60 次/小时/出口 IP），请稍后重试或检查网络代理"
+                .into()
+        }
+        403 => format!("检查更新失败：访问更新源被拒绝（HTTP 403，{detail}）"),
+        _ => format!("{context}：更新源返回 HTTP {code}（{detail}）"),
+    }
+}
+
+struct GhError {
+    message: String,
+    rate_limited: bool,
+}
+
+impl From<GhError> for String {
+    fn from(e: GhError) -> String {
+        e.message
+    }
+}
+
+/// GitHub GET：配置了非空 token 时先带 token 请求，收到 401 自动去掉 `Authorization` 匿名重试一次。
 async fn gh_get(
     client: &reqwest::Client,
     url: &str,
     token: &str,
     accept: &str,
-) -> Result<String, String> {
-    let mut req = client
-        .get(url)
-        .header("User-Agent", "verifytool-v3")
-        .header("Accept", accept)
-        .header("X-GitHub-Api-Version", "2022-11-28");
-    if !token.is_empty() {
-        req = req.bearer_auth(token);
+) -> Result<String, GhError> {
+    let send_once = |with_auth: bool| async move {
+        let mut req = client
+            .get(url)
+            .header("User-Agent", "verifytool-v3")
+            .header("Accept", accept)
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        if with_auth && !token.is_empty() {
+            req = req.bearer_auth(token);
+        }
+        req.send().await
+    };
+    let mut used_token = !token.is_empty();
+    let mut resp = send_once(used_token).await.map_err(|e| GhError {
+        message: mask_token(&format!("检查更新失败：无法连接更新源（{e}）"), token),
+        rate_limited: false,
+    })?;
+    if resp.status().as_u16() == 401 && used_token {
+        log_update("更新请求携带的 token 返回 HTTP 401，已去 token 匿名重试");
+        used_token = false;
+        resp = send_once(false).await.map_err(|e| GhError {
+            message: mask_token(&format!("检查更新失败：无法连接更新源（{e}）"), token),
+            rate_limited: false,
+        })?;
     }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| mask_token(&format!("检查更新失败：无法连接更新源（{e}）"), token))?;
     let status = resp.status();
+    let headers = resp.headers().clone();
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
         let code = status.as_u16();
-        let detail = mask_token(&snippet(&text, 160), token);
-        if code == 404 {
-            return Err("检查更新失败：未找到发布版本（仓库无 Release 或更新 Token 无权访问）".into());
-        }
-        if code == 401 || code == 403 {
-            return Err(format!(
-                "检查更新失败：访问私有仓库被拒绝（HTTP {code}，请检查内置更新 Token 权限）"
-            ));
-        }
-        return Err(format!("检查更新失败：更新源返回 HTTP {code}（{detail}）"));
+        let limited = is_rate_limited(status, &headers, &text);
+        let detail = mask_token(&snippet(&text, 160), if used_token { token } else { "" });
+        return Err(GhError {
+            message: http_error_message("检查更新失败", code, limited, &detail),
+            rate_limited: limited,
+        });
     }
     Ok(text)
 }
 
 async fn fetch_pending(cfg: &UpdateConfig) -> Result<PendingUpdate, String> {
+    fetch_pending_with_pubkey(cfg, UPDATE_PUBLIC_KEY_HEX).await
+}
+
+/// 与 `fetch_pending` 逻辑一致，仅公钥可注入（单测用测试密钥对签名 Feed，生产固定用 `UPDATE_PUBLIC_KEY_HEX`）。
+async fn fetch_pending_with_pubkey(cfg: &UpdateConfig, pubkey_hex: &str) -> Result<PendingUpdate, String> {
     // 1) 静态 Feed（本地签名测试源 / 自建镜像）
     if !cfg.feed_url.trim().is_empty() {
         let client = http_client(20)?;
-        let mut req = client
-            .get(cfg.feed_url.trim())
-            .header("User-Agent", "verifytool-v3")
-            .header("Accept", "application/json");
-        if !cfg.token.is_empty() {
-            req = req.bearer_auth(&cfg.token);
-        }
-        let resp = req
-            .send()
+        let send_feed = |with_token: bool| {
+            let client = &client;
+            async move {
+                let mut req = client
+                    .get(cfg.feed_url.trim())
+                    .header("User-Agent", "verifytool-v3")
+                    .header("Accept", "application/json");
+                if with_token && !cfg.token.is_empty() {
+                    req = req.bearer_auth(&cfg.token);
+                }
+                req.send().await
+            }
+        };
+        let mut used_token = !cfg.token.is_empty();
+        let mut resp = send_feed(used_token)
             .await
             .map_err(|e| mask_token(&format!("检查更新失败：无法连接更新源（{e}）"), &cfg.token))?;
+        if resp.status().as_u16() == 401 && used_token {
+            used_token = false;
+            resp = send_feed(false)
+                .await
+                .map_err(|e| mask_token(&format!("检查更新失败：无法连接更新源（{e}）"), &cfg.token))?;
+        }
         let status = resp.status();
+        let headers = resp.headers().clone();
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(format!(
-                "检查更新失败：更新源返回 HTTP {}（{}）",
+            let limited = is_rate_limited(status, &headers, &text);
+            return Err(http_error_message(
+                "检查更新失败",
                 status.as_u16(),
-                mask_token(&snippet(&text, 120), &cfg.token)
+                limited,
+                &mask_token(&snippet(&text, 120), if used_token { cfg.token.as_str() } else { "" }),
             ));
         }
         let feed: Value = serde_json::from_str(&text)
             .map_err(|e| format!("检查更新失败：更新清单不是有效 JSON（{e}）"))?;
-        let mut pending = parse_signed_feed(cfg.feed_url.trim(), &feed, UPDATE_PUBLIC_KEY_HEX)?;
+        let mut pending = parse_signed_feed(cfg.feed_url.trim(), &feed, pubkey_hex)?;
         pending.info.source = "feed".into();
         return Ok(pending);
     }
-    // 2) 私有 GitHub 仓库 Releases
-    if cfg.repo_owner.is_empty() || cfg.repo_name.is_empty() {
-        return Err("未配置更新仓库（update_defaults.json 缺少 repo_owner / repo_name）".into());
-    }
+    // 2) 公开 GitHub 仓库 Releases（默认免 Token，兼容静态 Feed）
     let client = http_client(25)?;
     let release_url = format!(
         "{}/repos/{}/{}/releases/latest",
         cfg.api_base, cfg.repo_owner, cfg.repo_name
     );
-    let text = gh_get(&client, &release_url, &cfg.token, "application/vnd.github+json").await?;
+    let text = gh_get(&client, &release_url, &cfg.token, "application/vnd.github+json")
+        .await
+        .map_err(String::from)?;
     let release: Value = serde_json::from_str(&text)
         .map_err(|e| format!("检查更新失败：Release 响应不是有效 JSON（{e}）"))?;
     let tag = release.get("tag_name").and_then(|x| x.as_str()).unwrap_or("");
@@ -536,19 +652,33 @@ async fn fetch_pending(cfg: &UpdateConfig) -> Result<PendingUpdate, String> {
         .get("url")
         .and_then(|x| x.as_str())
         .unwrap_or("");
-    if latest_api_url.is_empty() {
+    let latest_browser_url = latest_asset
+        .get("browser_download_url")
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    // 优先 API 资产地址 + octet-stream（302 跳到 release-assets.githubusercontent.com，不碰 github.com 主站，直连友好）；
+    // 匿名 API 限流时回退公开仓 browser_download_url 直链（不消耗 API 配额）。
+    let feed_text = if !latest_api_url.is_empty() {
+        match gh_get(&client, latest_api_url, &cfg.token, "application/octet-stream").await {
+            Ok(t) => t,
+            Err(e) if e.rate_limited && !latest_browser_url.is_empty() => {
+                log_update("latest.json API 下载触发限流，回退 browser_download_url 直链");
+                gh_get(&client, latest_browser_url, "", "application/json")
+                    .await
+                    .map_err(String::from)?
+            }
+            Err(e) => return Err(e.into()),
+        }
+    } else if !latest_browser_url.is_empty() {
+        gh_get(&client, latest_browser_url, "", "application/json")
+            .await
+            .map_err(String::from)?
+    } else {
         return Err("发布缺少 latest.json 下载地址，已拒绝更新".into());
-    }
-    let feed_text = gh_get(
-        &client,
-        latest_api_url,
-        &cfg.token,
-        "application/octet-stream",
-    )
-    .await?;
+    };
     let feed: Value = serde_json::from_str(&feed_text)
         .map_err(|e| format!("更新清单 latest.json 不是有效 JSON（{e}）"))?;
-    let mut pending = parse_signed_feed(&release_url, &feed, UPDATE_PUBLIC_KEY_HEX)?;
+    let mut pending = parse_signed_feed(&release_url, &feed, pubkey_hex)?;
     if !rel_version.is_empty() && pending.info.version != rel_version {
         return Err(format!(
             "发布版本 {} 与签名清单版本 {} 不一致，已拒绝更新",
@@ -564,10 +694,17 @@ async fn fetch_pending(cfg: &UpdateConfig) -> Result<PendingUpdate, String> {
             pending.info.filename
         ));
     };
-    if let Some(u) = asset.get("url").and_then(|x| x.as_str()) {
+    if let Some(u) = asset.get("url").and_then(|x| x.as_str()).filter(|s| !s.is_empty()) {
         pending.url = u.to_string();
         pending.api_asset = true;
     }
+    // 安装包同样优先 API 资产地址（直连友好），保留公开直链作回退
+    pending.fallback_url = asset
+        .get("browser_download_url")
+        .and_then(|x| x.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != pending.url.as_str())
+        .map(str::to_string);
     if let Some(sz) = asset.get("size").and_then(|x| x.as_u64()) {
         pending.info.size = sz;
     }
@@ -765,29 +902,90 @@ pub async fn update_check(
     Ok(check_internal(&app, &st, force.unwrap_or(false)).await)
 }
 
-async fn download_to_temp(
-    app: &AppHandle,
-    cfg: &UpdateConfig,
+fn manual_download_hint(pending: &PendingUpdate) -> String {
+    if !pending.info.html_url.trim().is_empty() {
+        format!("；也可手动到 Release 页面下载：{}", pending.info.html_url)
+    } else {
+        "；也可手动到仓库 Releases 页面下载安装包覆盖安装".into()
+    }
+}
+
+enum DownloadFail {
+    /// 网络错误/超时或限流等可回退到直链的错误
+    Retriable(String),
+    /// 校验/大小等确定性失败（或两条路径都失败后的汇总），不应盲目重试同一内容
+    Fatal(String),
+}
+
+impl DownloadFail {
+    fn msg(self) -> String {
+        match self {
+            DownloadFail::Retriable(m) | DownloadFail::Fatal(m) => m,
+        }
+    }
+}
+
+/// 单路下载到 `.part` 并计算流式 SHA-256：网络/超时/5xx/403 限流/401（去 token 重试仍失败）返回 `Retriable`，
+/// 以便回退到公开仓 `browser_download_url` 直链；SHA-256 不符属于内容不可信，删除 `.part` 后返回 `Fatal`。
+async fn download_once(
+    app: Option<&AppHandle>,
+    client: &reqwest::Client,
+    url: &str,
+    api_asset: bool,
+    token: &str,
     pending: &PendingUpdate,
+    tmp_path: &Path,
     arc: &Arc<Mutex<UpdateStateInner>>,
-) -> Result<PathBuf, String> {
-    let client = http_client(600)?;
-    let mut req = client
-        .get(&pending.url)
-        .header("User-Agent", "verifytool-v3");
-    if pending.api_asset {
-        req = req.header("Accept", "application/octet-stream");
+) -> Result<(), DownloadFail> {
+    let _ = fs::remove_file(tmp_path);
+    let send_once = |with_token: bool| async move {
+        let mut req = client.get(url).header("User-Agent", "verifytool-v3");
+        if api_asset {
+            req = req.header("Accept", "application/octet-stream");
+        }
+        if with_token && !token.is_empty() {
+            req = req.bearer_auth(token);
+        }
+        req.send().await
+    };
+    let mut used_token = !token.is_empty();
+    let mut resp = send_once(used_token).await.map_err(|e| {
+        DownloadFail::Retriable(mask_token(&format!("下载安装包失败：无法连接下载地址（{e}）"), token))
+    })?;
+    if resp.status().as_u16() == 401 && used_token {
+        log_update("安装包下载携带的 token 返回 HTTP 401，已去 token 匿名重试");
+        used_token = false;
+        resp = send_once(false).await.map_err(|e| {
+            DownloadFail::Retriable(mask_token(&format!("下载安装包失败：无法连接下载地址（{e}）"), token))
+        })?;
     }
-    if !cfg.token.is_empty() {
-        req = req.bearer_auth(&cfg.token);
-    }
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| mask_token(&format!("下载安装包失败：{e}"), &cfg.token))?;
     let status = resp.status();
     if !status.is_success() {
-        return Err(format!("下载安装包失败：更新源返回 HTTP {}", status.as_u16()));
+        let code = status.as_u16();
+        if code == 403 {
+            let body = resp.text().await.unwrap_or_default();
+            let limited = body.to_ascii_lowercase().contains("rate limit") || body.contains("速率");
+            let detail = mask_token(&snippet(&body, 120), if used_token { token } else { "" });
+            let msg = if limited {
+                "下载安装包失败：GitHub 请求频率已达上限（HTTP 403 限流）".to_string()
+            } else {
+                format!("下载安装包失败：更新源返回 HTTP {code}（{detail}）")
+            };
+            return Err(DownloadFail::Retriable(msg));
+        }
+        if code == 401 {
+            return Err(DownloadFail::Retriable(
+                "下载安装包失败：访问下载地址未授权（HTTP 401，去 token 重试后仍失败）".into(),
+            ));
+        }
+        if code == 408 || code >= 500 {
+            return Err(DownloadFail::Retriable(format!(
+                "下载安装包失败：更新源返回 HTTP {code}"
+            )));
+        }
+        return Err(DownloadFail::Fatal(format!(
+            "下载安装包失败：更新源返回 HTTP {code}"
+        )));
     }
     let total = resp
         .content_length()
@@ -798,16 +996,12 @@ async fn download_to_temp(
         })
         .unwrap_or(0);
     if total > MAX_INSTALLER_BYTES {
-        return Err(format!("安装包大小异常（{total} 字节），已拒绝下载"));
+        return Err(DownloadFail::Fatal(format!(
+            "安装包大小异常（{total} 字节），已拒绝下载"
+        )));
     }
-    let dir = std::env::temp_dir()
-        .join("verifytool-update")
-        .join(sanitize_filename(&pending.info.version));
-    fs::create_dir_all(&dir).map_err(|e| format!("创建临时目录失败：{e}"))?;
-    let path = dir.join(sanitize_filename(&pending.info.filename));
-    let tmp_path = path.with_extension("exe.part");
-    let _ = fs::remove_file(&tmp_path);
-    let mut file = File::create(&tmp_path).map_err(|e| format!("创建临时文件失败：{e}"))?;
+    let mut file = File::create(tmp_path)
+        .map_err(|e| DownloadFail::Fatal(format!("创建临时文件失败：{e}")))?;
     let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
     let mut last_emit = Instant::now() - Duration::from_secs(1);
@@ -816,19 +1010,22 @@ async fn download_to_temp(
         let chunk = match chunk {
             Ok(c) => c,
             Err(e) => {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(format!("下载中断：{e}"));
+                drop(file);
+                let _ = fs::remove_file(tmp_path);
+                return Err(DownloadFail::Retriable(format!("下载中断：{e}")));
             }
         };
         downloaded += chunk.len() as u64;
         if downloaded > MAX_INSTALLER_BYTES {
-            let _ = fs::remove_file(&tmp_path);
-            return Err("安装包超过大小上限，已终止下载".into());
+            drop(file);
+            let _ = fs::remove_file(tmp_path);
+            return Err(DownloadFail::Fatal("安装包超过大小上限，已终止下载".into()));
         }
         hasher.update(&chunk);
         if let Err(e) = file.write_all(&chunk) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(format!("写入临时文件失败：{e}"));
+            drop(file);
+            let _ = fs::remove_file(tmp_path);
+            return Err(DownloadFail::Fatal(format!("写入临时文件失败：{e}")));
         }
         if last_emit.elapsed() >= Duration::from_millis(150)
             || (total > 0 && downloaded >= total)
@@ -845,10 +1042,12 @@ async fn download_to_temp(
                     percent: pct,
                 });
             }
-            let _ = app.emit(
-                "update-progress",
-                json!({"status": "downloading", "downloaded": downloaded, "total": total, "percent": pct}),
-            );
+            if let Some(app) = app {
+                let _ = app.emit(
+                    "update-progress",
+                    json!({"status": "downloading", "downloaded": downloaded, "total": total, "percent": pct}),
+                );
+            }
             last_emit = Instant::now();
         }
     }
@@ -856,16 +1055,93 @@ async fn download_to_temp(
     drop(file);
     let digest = hex_encode(&hasher.finalize());
     if !digest.eq_ignore_ascii_case(&pending.info.sha256) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err("安装包 SHA-256 与签名清单不一致，已删除下载文件并拒绝安装".into());
+        let _ = fs::remove_file(tmp_path);
+        return Err(DownloadFail::Fatal(
+            "安装包 SHA-256 与签名清单不一致，已删除下载文件并拒绝安装".into(),
+        ));
     }
-    if fs::rename(&tmp_path, &path).is_err() {
-        let _ = fs::copy(&tmp_path, &path);
-        let _ = fs::remove_file(&tmp_path);
-        if !path.is_file() {
-            return Err("保存安装包失败".into());
+    Ok(())
+}
+
+async fn download_to_path(
+    app: Option<&AppHandle>,
+    cfg: &UpdateConfig,
+    pending: &PendingUpdate,
+    path: &Path,
+    arc: &Arc<Mutex<UpdateStateInner>>,
+) -> Result<(), String> {
+    let client = http_client(600)?;
+    let tmp_path = path.with_extension("exe.part");
+    let _ = fs::remove_file(&tmp_path);
+    let fallback = pending
+        .fallback_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty() && *u != pending.url.as_str());
+
+    let primary = download_once(
+        app,
+        &client,
+        &pending.url,
+        pending.api_asset,
+        &cfg.token,
+        pending,
+        &tmp_path,
+        arc,
+    )
+    .await;
+    match primary {
+        Ok(()) => {}
+        Err(first_err) => {
+            let _ = fs::remove_file(&tmp_path);
+            match (first_err, fallback) {
+                (DownloadFail::Retriable(_), Some(fb_url)) => {
+                    log_update("安装包 API 下载失败或限流，回退 browser_download_url 直链（免 token）");
+                    if let Err(e) = download_once(
+                        app,
+                        &client,
+                        fb_url,
+                        false,
+                        "", // 直链回退不带 token、不带 octet-stream Accept
+                        pending,
+                        &tmp_path,
+                        arc,
+                    )
+                    .await
+                    {
+                        let _ = fs::remove_file(&tmp_path);
+                        return Err(format!("{}{}", e.msg(), manual_download_hint(pending)));
+                    }
+                }
+                (e, _) => {
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(format!("{}{}", e.msg(), manual_download_hint(pending)));
+                }
+            }
         }
     }
+    if fs::rename(&tmp_path, path).is_err() {
+        let _ = fs::copy(&tmp_path, path);
+        let _ = fs::remove_file(&tmp_path);
+        if !path.is_file() {
+            return Err(format!("保存安装包失败{}", manual_download_hint(pending)));
+        }
+    }
+    Ok(())
+}
+
+async fn download_to_temp(
+    app: &AppHandle,
+    cfg: &UpdateConfig,
+    pending: &PendingUpdate,
+    arc: &Arc<Mutex<UpdateStateInner>>,
+) -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir()
+        .join("verifytool-update")
+        .join(sanitize_filename(&pending.info.version));
+    fs::create_dir_all(&dir).map_err(|e| format!("创建临时目录失败：{e}"))?;
+    let path = dir.join(sanitize_filename(&pending.info.filename));
+    download_to_path(Some(app), cfg, pending, &path, arc).await?;
     Ok(path)
 }
 
@@ -1421,5 +1697,601 @@ mod tests {
         let msg3 = format!("app release {version}\n{hash}  other.exe\n");
         bad3["signed"]["sig"] = json!(base64::engine::general_purpose::STANDARD.encode(sk.sign(msg3.as_bytes()).to_bytes()));
         assert!(parse_signed_feed("https://e.test/latest.json", &bad3, &pub_hex).is_err());
+    }
+
+    // ---------------- 本地一次性 HTTP mock（不访问外网、不新增依赖） ----------------
+
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread::JoinHandle;
+
+    #[derive(Clone, Debug)]
+    struct RecordedReq {
+        path: String,
+        headers: HashMap<String, String>,
+    }
+
+    impl RecordedReq {
+        fn header(&self, name: &str) -> Option<&str> {
+            self.headers.get(&name.to_ascii_lowercase()).map(|s| s.as_str())
+        }
+    }
+
+    struct MockResp {
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    }
+
+    impl MockResp {
+        fn json(status: u16, v: &Value) -> Self {
+            Self {
+                status,
+                headers: vec![("Content-Type".into(), "application/json".into())],
+                body: serde_json::to_vec(v).unwrap(),
+            }
+        }
+        fn with_header(mut self, k: &str, v: &str) -> Self {
+            self.headers.push((k.to_string(), v.to_string()));
+            self
+        }
+    }
+
+    struct MockServer {
+        base_url: String,
+        requests: Arc<Mutex<Vec<RecordedReq>>>,
+        stop: Arc<AtomicBool>,
+        handle: Option<JoinHandle<()>>,
+    }
+
+    impl MockServer {
+        fn start<F>(handler: F) -> Self
+        where
+            F: Fn(&RecordedReq) -> MockResp + Send + Sync + 'static,
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let requests: Arc<Mutex<Vec<RecordedReq>>> = Arc::new(Mutex::new(Vec::new()));
+            let reqs_clone = requests.clone();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_clone = stop.clone();
+            let handler = Arc::new(handler);
+            let handle = std::thread::spawn(move || {
+                while !stop_clone.load(Ordering::SeqCst) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            handle_conn(stream, &reqs_clone, &*handler);
+                        }
+                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                    }
+                }
+            });
+            Self {
+                base_url: format!("http://{addr}"),
+                requests,
+                stop,
+                handle: Some(handle),
+            }
+        }
+        fn recorded(&self) -> Vec<RecordedReq> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for MockServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+
+    fn handle_conn<F: Fn(&RecordedReq) -> MockResp>(
+        mut stream: TcpStream,
+        reqs: &Arc<Mutex<Vec<RecordedReq>>>,
+        handler: &F,
+    ) {
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            match stream.read(&mut chunk) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            }
+        }
+        let head = String::from_utf8_lossy(&buf).to_string();
+        let mut lines = head.split("\r\n");
+        let first = lines.next().unwrap_or("");
+        let path = first.split_whitespace().nth(1).unwrap_or("").to_string();
+        let mut headers = HashMap::new();
+        for line in lines {
+            if line.is_empty() {
+                break;
+            }
+            if let Some((k, v)) = line.split_once(':') {
+                headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+            }
+        }
+        let req = RecordedReq { path, headers };
+        let resp = handler(&req);
+        reqs.lock().unwrap().push(req);
+        let reason = match resp.status {
+            200 => "OK",
+            302 => "Found",
+            401 => "Unauthorized",
+            403 => "Forbidden",
+            404 => "Not Found",
+            500 => "Internal Server Error",
+            502 => "Bad Gateway",
+            _ => "Status",
+        };
+        let mut out = format!(
+            "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+            resp.status,
+            reason,
+            resp.body.len()
+        );
+        for (k, v) in &resp.headers {
+            out.push_str(&format!("{k}: {v}\r\n"));
+        }
+        out.push_str("\r\n");
+        if stream.write_all(out.as_bytes()).is_err() {
+            return;
+        }
+        let _ = stream.write_all(&resp.body);
+        let _ = stream.flush();
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        hex_encode(&Sha256::digest(bytes))
+    }
+
+    struct Fixture {
+        pkg_name: String,
+        payload: Vec<u8>,
+        pkg_sha: String,
+        feed_text: String,
+        pub_hex: String,
+    }
+
+    fn make_fixture(version: &str) -> Fixture {
+        let (sk, pub_hex) = test_key();
+        let pkg_name = format!("verifytool_{version}_x64-setup.exe");
+        // 以 MZ 头开头的假安装包字节，足以验证 SHA-256 与字节一致性
+        let payload = format!("MZ-fake-installer-{version}").into_bytes();
+        let pkg_sha = sha256_hex(&payload);
+        let sums = format!("{pkg_sha}  {pkg_name}\n");
+        let msg = format!("app release {version}\n{sums}");
+        let sig_b64 =
+            base64::engine::general_purpose::STANDARD.encode(sk.sign(msg.as_bytes()).to_bytes());
+        let feed = json!({
+            "version": version,
+            "notes": "mock release",
+            "assets": {pkg_name.clone(): {"url": "https://github.com/LXH-coding/verifytool-v3/releases/download/v9.9.9/verifytool_9.9.9_x64-setup.exe", "size": payload.len(), "sha256": pkg_sha}},
+            "signed": {"sums": sums, "sig": sig_b64}
+        });
+        Fixture {
+            pkg_name,
+            payload,
+            pkg_sha,
+            feed_text: serde_json::to_string(&feed).unwrap(),
+            pub_hex,
+        }
+    }
+
+    fn github_release_json(base: &str, version: &str, pkg_name: &str) -> Value {
+        json!({
+            "tag_name": format!("v{version}"),
+            "body": "mock notes",
+            "html_url": format!("{base}/releases/tag/v{version}"),
+            "assets": [
+                {
+                    "name": "latest.json",
+                    "url": format!("{base}/api-asset/latest.json"),
+                    "browser_download_url": format!("{base}/dl/latest.json"),
+                    "size": 100
+                },
+                {
+                    "name": pkg_name,
+                    "url": format!("{base}/api-asset/pkg.exe"),
+                    "browser_download_url": format!("{base}/dl/pkg.exe"),
+                    "size": 64
+                }
+            ]
+        })
+    }
+
+    #[test]
+    fn build_config_defaults_and_overrides() {
+        let c = build_config(&json!({}), &json!({}), &[]);
+        assert_eq!(c.repo_owner, "LXH-coding");
+        assert_eq!(c.repo_name, "verifytool-v3");
+        assert_eq!(c.token, "");
+        assert_eq!(c.feed_url, "");
+        assert_eq!(c.api_base, DEFAULT_API_BASE);
+
+        // 空字符串字段同样回落默认仓库
+        let c2 = build_config(
+            &json!({"repo_owner": "", "repo_name": "  "}),
+            &json!({}),
+            &[],
+        );
+        assert_eq!(c2.repo_owner, "LXH-coding");
+        assert_eq!(c2.repo_name, "verifytool-v3");
+
+        // defaults < 设置覆盖 < 环境变量覆盖
+        let c3 = build_config(
+            &json!({"repo_owner": "do", "repo_name": "dn", "token": "from-file-token"}),
+            &json!({"update": {"repo_owner": "so", "feed_url": "http://127.0.0.1:9/feed.json"}}),
+            &[
+                ("VERIFYTOOL_UPDATE_REPO", "eo/en"),
+                ("VERIFYTOOL_UPDATE_API_BASE", "http://127.0.0.1:1234/"),
+            ],
+        );
+        assert_eq!(c3.repo_owner, "eo");
+        assert_eq!(c3.repo_name, "en");
+        assert_eq!(c3.feed_url, "http://127.0.0.1:9/feed.json");
+        assert_eq!(c3.api_base, "http://127.0.0.1:1234");
+        assert_eq!(c3.token, "from-file-token");
+
+        let c4 = build_config(
+            &json!({"repo_owner": "o", "repo_name": "n"}),
+            &json!({}),
+            &[("VERIFYTOOL_UPDATE_TOKEN", "env-token")],
+        );
+        assert_eq!(c4.token, "env-token");
+        assert_eq!(c4.repo_owner, "o");
+    }
+
+    #[test]
+    fn anonymous_fetch_pending_and_download_use_api_assets() {
+        let fx = make_fixture("9.9.9");
+        let fx_feed = fx.feed_text.clone();
+        let fx_pkg = fx.pkg_name.clone();
+        let fx_bytes = fx.payload.clone();
+        let server = MockServer::start(move |req| match req.path.as_str() {
+            "/repos/LXH-coding/verifytool-v3/releases/latest" => {
+                let base = format!("http://{}", req.header("host").unwrap_or(""));
+                MockResp::json(200, &github_release_json(&base, "9.9.9", &fx_pkg))
+            }
+            "/api-asset/latest.json" => MockResp {
+                status: 200,
+                headers: vec![("Content-Type".into(), "application/json".into())],
+                body: fx_feed.clone().into_bytes(),
+            },
+            "/api-asset/pkg.exe" => MockResp {
+                status: 200,
+                headers: vec![],
+                body: fx_bytes.clone(),
+            },
+            _ => MockResp::json(404, &json!({"message": "not found"})),
+        });
+        let cfg = UpdateConfig {
+            api_base: server.base_url.clone(),
+            ..Default::default()
+        };
+        runtime().block_on(async {
+            let pending = fetch_pending_with_pubkey(&cfg, &fx.pub_hex).await.unwrap();
+            assert_eq!(pending.info.version, "9.9.9");
+            assert!(pending.api_asset);
+            assert_eq!(pending.url, format!("{}/api-asset/pkg.exe", server.base_url));
+            assert_eq!(
+                pending.fallback_url.as_deref(),
+                Some(format!("{}/dl/pkg.exe", server.base_url).as_str())
+            );
+            assert_eq!(pending.info.sha256, fx.pkg_sha);
+
+            let arc = Arc::new(Mutex::new(UpdateStateInner::default()));
+            let dest = std::env::temp_dir().join(format!(
+                "verifytool-test-anon-{}-{}.exe",
+                std::process::id(),
+                now_secs()
+            ));
+            let _ = fs::remove_file(&dest);
+            download_to_path(None, &cfg, &pending, &dest, &arc)
+                .await
+                .unwrap();
+            assert_eq!(fs::read(&dest).unwrap(), fx.payload);
+            assert!(!dest.with_extension("exe.part").exists());
+            let _ = fs::remove_file(&dest);
+        });
+        let recorded = server.recorded();
+        assert!(!recorded.is_empty());
+        for r in &recorded {
+            assert!(r.header("authorization").is_none(), "匿名模式不应发送 Authorization");
+        }
+        let latest_req = recorded
+            .iter()
+            .find(|r| r.path == "/api-asset/latest.json")
+            .expect("应请求 latest.json API 资产地址");
+        assert_eq!(latest_req.header("accept"), Some("application/octet-stream"));
+        let pkg_req = recorded
+            .iter()
+            .find(|r| r.path == "/api-asset/pkg.exe")
+            .expect("应默认走安装包 API 资产地址下载");
+        assert_eq!(pkg_req.header("accept"), Some("application/octet-stream"));
+    }
+
+    #[test]
+    fn token_401_retries_anonymously_and_succeeds() {
+        let fx = make_fixture("9.9.9");
+        let fx_feed = fx.feed_text.clone();
+        let fx_pkg = fx.pkg_name.clone();
+        let fx_bytes = fx.payload.clone();
+        let dummy_token = "dummy-expired-token-for-test";
+        let server = MockServer::start(move |req| {
+            if req.header("authorization").is_some() {
+                return MockResp::json(401, &json!({"message": "Bad credentials"}));
+            }
+            match req.path.as_str() {
+                "/repos/LXH-coding/verifytool-v3/releases/latest" => {
+                    let base = format!("http://{}", req.header("host").unwrap_or(""));
+                    MockResp::json(200, &github_release_json(&base, "9.9.9", &fx_pkg))
+                }
+                "/api-asset/latest.json" => MockResp {
+                    status: 200,
+                    headers: vec![("Content-Type".into(), "application/json".into())],
+                    body: fx_feed.clone().into_bytes(),
+                },
+                "/api-asset/pkg.exe" => MockResp {
+                    status: 200,
+                    headers: vec![],
+                    body: fx_bytes.clone(),
+                },
+                _ => MockResp::json(404, &json!({})),
+            }
+        });
+        let cfg = UpdateConfig {
+            api_base: server.base_url.clone(),
+            token: dummy_token.to_string(),
+            ..Default::default()
+        };
+        runtime().block_on(async {
+            let pending = fetch_pending_with_pubkey(&cfg, &fx.pub_hex).await.unwrap();
+            assert_eq!(pending.info.version, "9.9.9");
+            let arc = Arc::new(Mutex::new(UpdateStateInner::default()));
+            let dest = std::env::temp_dir().join(format!(
+                "verifytool-test-401-{}-{}.exe",
+                std::process::id(),
+                now_secs()
+            ));
+            let _ = fs::remove_file(&dest);
+            download_to_path(None, &cfg, &pending, &dest, &arc)
+                .await
+                .unwrap();
+            assert_eq!(fs::read(&dest).unwrap(), fx.payload);
+            assert!(!dest.with_extension("exe.part").exists());
+            let _ = fs::remove_file(&dest);
+        });
+        for path in [
+            "/repos/LXH-coding/verifytool-v3/releases/latest",
+            "/api-asset/latest.json",
+            "/api-asset/pkg.exe",
+        ] {
+            let reqs: Vec<_> = server
+                .recorded()
+                .into_iter()
+                .filter(|r| r.path == path)
+                .collect();
+            assert_eq!(reqs.len(), 2, "{path} 应先带 token 一次、去 token 匿名重试一次");
+            assert_eq!(
+                reqs[0].header("authorization"),
+                Some(format!("Bearer {dummy_token}").as_str())
+            );
+            assert!(reqs[1].header("authorization").is_none());
+        }
+    }
+
+    #[test]
+    fn token_401_and_anonymous_retry_also_401_returns_unauthorized() {
+        let dummy_token = "dummy-expired-token-for-test";
+        let server = MockServer::start(|_req| {
+            MockResp::json(401, &json!({"message": "Bad credentials"}))
+        });
+        let cfg = UpdateConfig {
+            api_base: server.base_url.clone(),
+            token: dummy_token.to_string(),
+            ..Default::default()
+        };
+        let err = runtime()
+            .block_on(fetch_pending_with_pubkey(&cfg, "00"))
+            .unwrap_err();
+        assert!(err.contains("未授权") && err.contains("401"), "错误文案：{err}");
+        assert!(!err.contains("私有"), "不应再出现私有仓库误导措辞：{err}");
+        assert!(!err.contains(dummy_token), "错误信息不得泄露 token");
+        let reqs = server.recorded();
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs[0].header("authorization").is_some());
+        assert!(reqs[1].header("authorization").is_none());
+    }
+
+    #[test]
+    fn anonymous_rate_limit_message_and_latest_browser_fallback() {
+        // 1) releases/latest 匿名限流 → 文案提示频率，不误报 token 权限
+        let server = MockServer::start(|_req| {
+            MockResp::json(403, &json!({"message": "API rate limit exceeded for 1.2.3.4"}))
+                .with_header("x-ratelimit-remaining", "0")
+        });
+        let cfg = UpdateConfig {
+            api_base: server.base_url.clone(),
+            ..Default::default()
+        };
+        let err = runtime()
+            .block_on(fetch_pending_with_pubkey(&cfg, "00"))
+            .unwrap_err();
+        assert!(err.contains("频率已达上限"), "错误文案：{err}");
+        assert!(!err.contains("未授权") && !err.contains("Token") && !err.contains("私有"));
+
+        // 2) latest.json API 限流（仅响应体含 rate limit）→ 回退 browser_download_url 成功
+        let fx = make_fixture("9.9.9");
+        let fx_feed = fx.feed_text.clone();
+        let fx_pkg = fx.pkg_name.clone();
+        let server = MockServer::start(move |req| match req.path.as_str() {
+            "/repos/LXH-coding/verifytool-v3/releases/latest" => {
+                let base = format!("http://{}", req.header("host").unwrap_or(""));
+                MockResp::json(200, &github_release_json(&base, "9.9.9", &fx_pkg))
+            }
+            "/api-asset/latest.json" => MockResp::json(
+                403,
+                &json!({"message": "API rate limit exceeded for 1.2.3.4"}),
+            ),
+            "/dl/latest.json" => MockResp {
+                status: 200,
+                headers: vec![],
+                body: fx_feed.clone().into_bytes(),
+            },
+            _ => MockResp::json(404, &json!({})),
+        });
+        let cfg = UpdateConfig {
+            api_base: server.base_url.clone(),
+            ..Default::default()
+        };
+        let pending = runtime()
+            .block_on(fetch_pending_with_pubkey(&cfg, &fx.pub_hex))
+            .unwrap();
+        assert_eq!(pending.info.version, "9.9.9");
+        let dl_req = server
+            .recorded()
+            .into_iter()
+            .find(|r| r.path == "/dl/latest.json")
+            .expect("限流后应回退 browser_download_url");
+        assert_ne!(dl_req.header("accept"), Some("application/octet-stream"));
+        assert!(dl_req.header("authorization").is_none());
+    }
+
+    #[test]
+    fn installer_download_fallback_and_part_cleanup() {
+        let payload = b"MZ-fallback-installer".to_vec();
+        let sha = sha256_hex(&payload);
+        let pkg_url = "/api-asset/pkg.exe".to_string();
+        let fb_path = "/dl/pkg.exe".to_string();
+
+        // 1) 主 API 地址 403 限流 → 回退直链（不带 token、不带 octet-stream）成功，无 .part 残留
+        let srv1 = MockServer::start(|req| match req.path.as_str() {
+            "/api-asset/pkg.exe" => {
+                MockResp::json(403, &json!({"message": "API rate limit exceeded"}))
+                    .with_header("x-ratelimit-remaining", "0")
+            }
+            "/dl/pkg.exe" => MockResp {
+                status: 200,
+                headers: vec![],
+                body: b"MZ-fallback-installer".to_vec(),
+            },
+            _ => MockResp::json(404, &json!({})),
+        });
+        let pending = PendingUpdate {
+            info: ReleaseInfo {
+                version: "9.9.9".into(),
+                filename: "pkg.exe".into(),
+                sha256: sha.clone(),
+                html_url: format!("{}/releases/tag/v9.9.9", srv1.base_url),
+                ..Default::default()
+            },
+            url: format!("{}{}", srv1.base_url, pkg_url),
+            api_asset: true,
+            fallback_url: Some(format!("{}{}", srv1.base_url, fb_path)),
+        };
+        let cfg = UpdateConfig {
+            token: "dummy-should-not-go-to-fallback".into(),
+            ..Default::default()
+        };
+        let arc = Arc::new(Mutex::new(UpdateStateInner::default()));
+        let dest = std::env::temp_dir().join(format!(
+            "verifytool-test-fallback-{}-{}.exe",
+            std::process::id(),
+            now_secs()
+        ));
+        let _ = fs::remove_file(&dest);
+        runtime()
+            .block_on(download_to_path(None, &cfg, &pending, &dest, &arc))
+            .unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), payload);
+        assert!(!dest.with_extension("exe.part").exists());
+        let fb_req = srv1
+            .recorded()
+            .into_iter()
+            .find(|r| r.path == "/dl/pkg.exe")
+            .expect("应请求回退直链");
+        assert!(fb_req.header("authorization").is_none());
+        assert_ne!(fb_req.header("accept"), Some("application/octet-stream"));
+        let _ = fs::remove_file(&dest);
+
+        // 2) 两条路径都失败 → 报错带 html_url 手动下载提示，不残留 .part
+        let srv2 = MockServer::start(|req| match req.path.as_str() {
+            "/api-asset/pkg.exe" => MockResp::json(502, &json!({"message": "bad gateway"})),
+            "/dl/pkg.exe" => MockResp::json(404, &json!({"message": "not found"})),
+            _ => MockResp::json(404, &json!({})),
+        });
+        let mut p2 = pending.clone();
+        p2.url = format!("{}/api-asset/pkg.exe", srv2.base_url);
+        p2.fallback_url = Some(format!("{}/dl/pkg.exe", srv2.base_url));
+        p2.info.html_url = format!("{}/releases/tag/v9.9.9", srv2.base_url);
+        let dest2 = std::env::temp_dir().join(format!(
+            "verifytool-test-fallback-fail-{}-{}.exe",
+            std::process::id(),
+            now_secs()
+        ));
+        let _ = fs::remove_file(&dest2);
+        let err = runtime()
+            .block_on(download_to_path(
+                None,
+                &UpdateConfig::default(),
+                &p2,
+                &dest2,
+                &arc,
+            ))
+            .unwrap_err();
+        assert!(err.contains(&p2.info.html_url), "错误应附手动下载 html_url：{err}");
+        assert!(!dest2.exists() && !dest2.with_extension("exe.part").exists());
+
+        // 3) 主路径内容 SHA-256 不符 → 直接拒绝（不盲目回退下载同哈希的不可信内容），删除 .part
+        let srv3 = MockServer::start(move |req| match req.path.as_str() {
+            "/api-asset/pkg.exe" => MockResp {
+                status: 200,
+                headers: vec![],
+                body: b"MZ-corrupted".to_vec(),
+            },
+            "/dl/pkg.exe" => MockResp {
+                status: 200,
+                headers: vec![],
+                body: payload.clone(),
+            },
+            _ => MockResp::json(404, &json!({})),
+        });
+        let mut p3 = pending.clone();
+        p3.url = format!("{}/api-asset/pkg.exe", srv3.base_url);
+        p3.fallback_url = Some(format!("{}/dl/pkg.exe", srv3.base_url));
+        let dest3 = std::env::temp_dir().join(format!(
+            "verifytool-test-badhash-{}-{}.exe",
+            std::process::id(),
+            now_secs()
+        ));
+        let _ = fs::remove_file(&dest3);
+        let err = runtime()
+            .block_on(download_to_path(
+                None,
+                &UpdateConfig::default(),
+                &p3,
+                &dest3,
+                &arc,
+            ))
+            .unwrap_err();
+        assert!(err.contains("SHA-256"), "哈希不符必须明确拒绝：{err}");
+        assert!(!dest3.exists() && !dest3.with_extension("exe.part").exists());
+        assert!(!srv3.recorded().iter().any(|r| r.path == "/dl/pkg.exe"));
     }
 }

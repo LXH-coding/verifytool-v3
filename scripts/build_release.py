@@ -16,7 +16,7 @@
 - 公钥内置在 `src-tauri/src/update.rs` 的 `UPDATE_PUBLIC_KEY_HEX`（构建时会校验私钥推导出的公钥一致）；
 - 私钥默认读取 `.secrets/update_ed25519_private.pem`（gitignored），也支持 `UPDATE_SIGNING_KEY_PATH`
   或 `UPDATE_SIGNING_KEY_B64`（PEM / PKCS8 DER / 32 字节 seed 的 Base64，CI secret 用）。
-- 脚本任何输出都不含私钥、模型 Key 或更新 Token。
+- 脚本任何输出都不含私钥、模型 Key 或任何凭据（公开仓客户端默认免 Token 更新）。
 """
 from __future__ import annotations
 

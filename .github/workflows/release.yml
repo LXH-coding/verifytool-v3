@@ -47,12 +47,31 @@ jobs:
           UPDATE_DEFAULTS_JSON: ${{ secrets.UPDATE_DEFAULTS_JSON }}
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
-          if (-not $env:UPDATE_DEFAULTS_JSON -or -not $env:UPDATE_SIGNING_KEY) {
-            Write-Error "缺少仓库 Secrets：UPDATE_DEFAULTS_JSON / UPDATE_SIGNING_KEY"
+          if (-not $env:UPDATE_SIGNING_KEY) {
+            Write-Error "缺少仓库 Secret：UPDATE_SIGNING_KEY（更新签名私钥）"
             exit 1
           }
+          # 公开仓安装包严禁打入任何 token：无论 Secret 是否存在，只提取白名单非敏感字段，其余一律丢弃
+          $d = @{}
+          if ($env:UPDATE_DEFAULTS_JSON) {
+            try { $parsed = $env:UPDATE_DEFAULTS_JSON | ConvertFrom-Json -ErrorAction Stop } catch { $parsed = $null }
+            if ($null -ne $parsed) {
+              foreach ($k in @('repo_owner', 'repo_name', 'feed_url')) {
+                $prop = $parsed.PSObject.Properties[$k]
+                if ($null -ne $prop -and $null -ne $prop.Value) {
+                  $s = [string]$prop.Value
+                  if (-not [string]::IsNullOrWhiteSpace($s)) { $d[$k] = $s.Trim() }
+                }
+              }
+            }
+          }
+          if (-not $d['repo_owner']) { $d['repo_owner'] = 'LXH-coding' }
+          if (-not $d['repo_name']) { $d['repo_name'] = 'verifytool-v3' }
+          $clean = [ordered]@{ repo_owner = $d['repo_owner']; repo_name = $d['repo_name'] }
+          if ($d['feed_url']) { $clean['feed_url'] = $d['feed_url'] }
+          $cleanJson = $clean | ConvertTo-Json -Compress
           New-Item -ItemType Directory -Force -Path src-tauri/resources | Out-Null
-          [IO.File]::WriteAllText("$PWD/src-tauri/resources/update_defaults.json", $env:UPDATE_DEFAULTS_JSON)
+          [IO.File]::WriteAllText("$PWD/src-tauri/resources/update_defaults.json", $cleanJson)
           New-Item -ItemType Directory -Force -Path .secrets | Out-Null
           [IO.File]::WriteAllText("$PWD/.secrets/update_ed25519_private.pem", $env:UPDATE_SIGNING_KEY)
 

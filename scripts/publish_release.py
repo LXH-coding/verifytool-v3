@@ -1,4 +1,4 @@
-"""发布 v3 到 GitHub 私有仓库 Releases（使用本机 gh CLI 登录态，不读取/打印内置只读 Token）。
+"""发布 v3 到 GitHub Releases（公开仓库，使用本机 gh CLI 登录态上传，客户端免 Token 更新）。
 
 用法：
     python scripts/publish_release.py --version 3.1.3 [--repo LXH-coding/verifytool-v3]
